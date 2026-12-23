@@ -211,6 +211,25 @@ pub fn run() {
             for item in menu.items()? {
                 if let MenuItemKind::Submenu(submenu) = item {
                     if submenu.text()? == "Edit" {
+                        // The predefined Undo and Redo reach only WebKit's own
+                        // history, which never sees changes the editor makes
+                        // itself, such as text styles.
+                        submenu.remove_at(0)?;
+                        submenu.remove_at(0)?;
+                        submenu.insert(
+                            &MenuItem::with_id(app, "forage-undo", "Undo", true, Some("CmdOrCtrl+Z"))?,
+                            0,
+                        )?;
+                        submenu.insert(
+                            &MenuItem::with_id(
+                                app,
+                                "forage-redo",
+                                "Redo",
+                                true,
+                                Some("CmdOrCtrl+Shift+Z"),
+                            )?,
+                            1,
+                        )?;
                         submenu.append(&PredefinedMenuItem::separator(app)?)?;
                         submenu.append(&move_bullet)?;
                         break;
@@ -224,6 +243,10 @@ pub fn run() {
 
             if event.id() == "forage-move-current-bullet" {
                 let _ = app.emit("forage-move-current-bullet", ());
+            } else if event.id() == "forage-undo" {
+                page::shortcuts::forward_history_command(app, page::shortcuts::HistoryCommand::Undo);
+            } else if event.id() == "forage-redo" {
+                page::shortcuts::forward_history_command(app, page::shortcuts::HistoryCommand::Redo);
             } else if event.id() == "forage-minimize-window" {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.minimize();

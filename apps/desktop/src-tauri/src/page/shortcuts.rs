@@ -297,6 +297,65 @@ fn forward_pane_command<R: Runtime>(
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub enum HistoryCommand {
+    Undo,
+    Redo,
+}
+
+/// Send the Edit menu's Undo or Redo to whatever has focus. The app decides for
+/// the main webview (`src/application/historyCommand.ts`); a web page or another
+/// window gets the standard AppKit action.
+#[cfg(target_os = "macos")]
+pub fn forward_history_command<R: Runtime>(app: &AppHandle<R>, command: HistoryCommand) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel, ClassType, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_web_kit::WKWebView;
+    use tauri::Manager;
+
+    let Some(main) = app.get_webview("main") else {
+        return;
+    };
+    let app = app.clone();
+    let _ = main.with_webview(move |platform| unsafe {
+        let view = &*platform.inner().cast::<WKWebView>();
+        let in_main = view.window().is_some_and(|window| {
+            if !window.isKeyWindow() {
+                return false;
+            }
+            let Some(responder) = window.firstResponder() else {
+                return true;
+            };
+            let is_view: bool = msg_send![&*responder, isKindOfClass: NSView::class()];
+            // The window itself holds focus until something is clicked.
+            !is_view || (&*(&*responder as *const _ as *const NSView)).isDescendantOf(view)
+        });
+        if in_main {
+            let name = match command {
+                HistoryCommand::Undo => "undo",
+                HistoryCommand::Redo => "redo",
+            };
+            if let Some(main) = app.get_webview("main") {
+                let _ = main.eval(format!(
+                    "window.dispatchEvent(new CustomEvent('forage-history-command',{{detail:{{command:'{name}'}}}}))"
+                ));
+            }
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let action = match command {
+            HistoryCommand::Undo => sel!(undo:),
+            HistoryCommand::Redo => sel!(redo:),
+        };
+        let nobody: Option<&AnyObject> = None;
+        NSApplication::sharedApplication(mtm).sendAction_to_from(action, nobody, nobody);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PaneBindings, WorkspaceShortcuts};

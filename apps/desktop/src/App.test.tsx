@@ -645,6 +645,41 @@ describe('App view switching', () => {
     expect(paragraphTexts()).toContain('Ship it #build')
   })
 
+  it('undoes and redoes a text style from the Edit menu, leaving form fields their own history', async () => {
+    const user = userEvent.setup()
+    const { container } = await renderApp()
+    const dom = container.querySelector('.ProseMirror') as HTMLElement & { editor: Editor }
+    await user.click(dom)
+    await user.keyboard('Ship it')
+    let start = 0
+    dom.editor.state.doc.descendants((node, position) => { if (node.text === 'Ship it') start = position })
+    act(() => { dom.editor.chain().setTextSelection({ from: start, to: start + 4 }).toggleBold().run() })
+    const bold = () => dom.querySelector('strong')?.textContent ?? null
+    const menu = (command: string) => act(() => {
+      window.dispatchEvent(new CustomEvent('forage-history-command', { detail: { command } }))
+    })
+    expect(bold()).toBe('Ship')
+
+    menu('undo')
+    expect(bold()).toBeNull()
+    expect(dom.textContent).toContain('Ship it')
+    menu('redo')
+    expect(bold()).toBe('Ship')
+
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true })
+    const field = document.body.appendChild(document.createElement('input'))
+    try {
+      field.focus()
+      menu('undo')
+      expect(execCommand).toHaveBeenCalledWith('undo')
+      expect(bold()).toBe('Ship')
+    } finally {
+      field.remove()
+      Reflect.deleteProperty(document, 'execCommand')
+    }
+  })
+
   it('captures immediate undo before hashing and persistence finish', async () => {
     const user = userEvent.setup()
     const { container } = await renderApp()

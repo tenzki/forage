@@ -50,6 +50,7 @@ import { openOrCreateDailyNote } from './editor/dailyNotes'
 import { OutlineSession } from './application/OutlineSession'
 import { applyRemoteProjection } from './application/applyRemoteProjection'
 import { applicationCommandForKey } from './application/commands'
+import { HISTORY_COMMAND_EVENT, historyCommandFrom, routeHistoryCommand } from './application/historyCommand'
 import { connectServerStream } from './sync/serverStream'
 import { streamLiveness } from './sync/streamLiveness'
 import type { SyncState } from './sync/syncEngine'
@@ -539,6 +540,20 @@ export default function App() {
   const handleRedo = useCallback((currentEditor: Editor): boolean => {
     return history.redo(documentEditor(currentEditor))
   }, [history])
+
+  useEffect(() => {
+    const run = (event: Event) => {
+      const requested = historyCommandFrom(event)
+      if (!requested) return
+      routeHistoryCommand(requested, (command) => {
+        if (view !== 'outliner' || !canonicalEditor) return
+        if (command === 'undo') history.undo(canonicalEditor)
+        else history.redo(canonicalEditor)
+      })
+    }
+    window.addEventListener(HISTORY_COMMAND_EVENT, run)
+    return () => window.removeEventListener(HISTORY_COMMAND_EVENT, run)
+  }, [view, canonicalEditor, history])
 
   useEffect(() => {
     if (!loaded) return

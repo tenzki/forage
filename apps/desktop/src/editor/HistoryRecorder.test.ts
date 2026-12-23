@@ -53,6 +53,22 @@ function setup() {
 }
 
 describe('HistoryRecorder change groups', () => {
+  it.each(['bold', 'italic', 'underline', 'strike', 'code'])('undoes and redoes %s as its own step', (mark) => {
+    const { recorder, canonical, view, type, at, texts } = setup()
+    type('Ship it')
+    const plain = canonical.getJSON()
+    view.chain().setTextSelection({ from: at() - 7, to: at() - 3 }).toggleMark(mark).run()
+    const styled = canonical.getJSON()
+    expect(styled).not.toEqual(plain)
+
+    expect(recorder.undo(canonical)).toBe(true)
+    expect(canonical.getJSON()).toEqual(plain)
+    expect(view.getJSON()).toEqual(plain)
+    expect(recorder.redo(canonical)).toBe(true)
+    expect(canonical.getJSON()).toEqual(styled)
+    expect(texts()).toContain('Ship it')
+  })
+
   it('puts two keystrokes within the typing window in one change group', () => {
     const { recorder, captured, canonical, advance, type, texts } = setup()
     type('a')
