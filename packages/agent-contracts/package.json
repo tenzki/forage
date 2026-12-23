@@ -6,7 +6,7 @@
   "exports": "./src/index.ts",
   "dependencies": {
     "@forage/extension-api": "workspace:*",
-    "zod": "^4.1.5"
+    "zod": "^4.6.7"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",

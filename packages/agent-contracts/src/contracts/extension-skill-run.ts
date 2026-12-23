@@ -24,7 +24,8 @@ export const extensionSkillContextSnapshotSchema = z.object({
     parentId: runtimeIdSchema.optional(),
     documentOrder: z.number().int().nonnegative(),
   }).strict(),
-  roots: z.array(extensionSkillContextNodeSchema).max(MAX_EXTENSION_CONTEXT_NODES),
+  roots: z.array(extensionSkillContextNodeSchema)
+    .max(MAX_EXTENSION_CONTEXT_NODES, `Extension context exceeds ${MAX_EXTENSION_CONTEXT_NODES} nodes`),
   provenance: z.object({
     ancestorPathIds: z.array(runtimeIdSchema).max(32),
     localParentId: runtimeIdSchema.optional(),

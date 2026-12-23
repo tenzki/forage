@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@forage/extension-api": "workspace:*",
-    "undici": "8.9.0"
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@forage/agent-contracts": "workspace:*",
