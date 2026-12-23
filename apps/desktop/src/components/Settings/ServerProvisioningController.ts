@@ -353,7 +353,6 @@ export class ServerProvisioningController {
     }
   }
 
-  /** Tests an already provisioned connection. */
   testConnection(): Promise<void> {
     return this.act(async () => {
       await this.checkConnection()

@@ -133,7 +133,6 @@ export const outlineStreamClientFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ping') }).strict(),
 ])
 
-/** Frames the server may send on the outline stream. */
 export const outlineStreamServerFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), currentRevision: revision }).strict(),
   z.object({

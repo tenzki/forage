@@ -24,13 +24,8 @@ import { randomUUID } from 'node:crypto'
 import { scrubModelCredentialEnvironment } from './credential-env'
 import { errorMessage, runCommand } from './run'
 
-// ── constants ───────────────────────────────────────────────────────────────
-
 const STDOUT_CHUNK_SIZE = 32_768
 
-// ── helpers ─────────────────────────────────────────────────────────────────
-
-/** Write a JSON object to stdout followed by a newline. */
 function emit(value: unknown): void {
   const json = JSON.stringify(value)
   // Write in chunks to avoid buffer limits on the reading side.
@@ -39,8 +34,6 @@ function emit(value: unknown): void {
   }
   process.stdout.write('\n')
 }
-
-// ── main ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   const provider = modelProviderSchema.safeParse(process.env.AI_CHAT_PROVIDER)
@@ -178,7 +171,6 @@ async function main(): Promise<void> {
     }
   }
 
-  // Signal readiness.
   emit({ type: 'ready' })
 }
 

@@ -2,13 +2,9 @@ import { Type } from '@earendil-works/pi-ai'
 import { defineTool, type ToolDefinition } from '@forage/pi-runtime'
 import { fetch as undiciFetch } from 'undici'
 
-// ── bounds ──────────────────────────────────────────────────────────────────
-
 const MAX_TOOL_OUTPUT = 30_000
 const APPROVED_CUSTOM_ORIGINS = new Set(['https://api.github.com', 'https://api.open-meteo.com'])
 const RESERVED_TOOLS = new Set(['emit_outline', 'web_search', 'web_fetch', 'search_outline'])
-
-// ── types ───────────────────────────────────────────────────────────────────
 
 export interface CustomToolConfig {
   name: string
@@ -22,8 +18,6 @@ export interface OutlineSnapshotNode {
   depth: number
   ancestorTexts: string[]
 }
-
-// ── helpers ─────────────────────────────────────────────────────────────────
 
 function bounded(text: string, label: string): string {
   return text.length <= MAX_TOOL_OUTPUT ? text : `${text.slice(0, MAX_TOOL_OUTPUT)}\n\n[${label} output truncated]`
@@ -90,8 +84,6 @@ function duckResults(html: string, count: number): string {
   }
   return results.length ? results.join('\n\n') : 'No web results found.'
 }
-
-// ── tool factories ──────────────────────────────────────────────────────────
 
 export function createWebSearchTool(): ToolDefinition {
   return defineTool({
@@ -200,8 +192,6 @@ export function createCustomHttpTool(config: CustomToolConfig): ToolDefinition {
     },
   })
 }
-
-// ── validation ──────────────────────────────────────────────────────────────
 
 export function validateCustomTool(value: unknown): CustomToolConfig | null {
   if (!value || typeof value !== 'object') return null

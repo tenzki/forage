@@ -49,7 +49,6 @@ function chordMatches(chord: ApplicationKeyChord, event: ApplicationKeyEvent): b
   return true
 }
 
-/** The application command a key press asks for, or null. */
 export function applicationCommandForKey(event: ApplicationKeyEvent): ApplicationCommandId | null {
   if (!event.metaKey && !event.ctrlKey) return null
   return applicationCommands.find((command) => command.chords.some((chord) => chordMatches(chord, event)))?.id ?? null

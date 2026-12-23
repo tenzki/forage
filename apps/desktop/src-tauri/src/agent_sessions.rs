@@ -9,7 +9,6 @@ use crate::persistence::EventStore;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Session directory under the application data directory.
 pub fn directory(app_data: &Path) -> PathBuf {
     app_data.join("pi-agent").join("agent-sessions")
 }

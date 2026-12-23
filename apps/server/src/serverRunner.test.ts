@@ -65,7 +65,6 @@ interface FixtureOptions {
   mcpConnections?: McpRunConnection[]
   targetParentId?: string
   credentialKind?: CredentialKind
-  /** The scripted model responses. */
   responses?: FauxResponseStep[]
   trigger?: 'manual' | 'inbox_automation'
   /** Tools the agent allows and the run may use. */

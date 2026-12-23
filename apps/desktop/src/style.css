@@ -724,7 +724,7 @@ body {
 }
 
 /* The hover card floats over the outline rather than sitting in it, so its
-   width and placement come from linkCard.ts and only the skin lives here. */
+   width and placement come from linkCard.tsx and only the skin lives here. */
 .link-card {
   position: fixed;
   z-index: 60;
@@ -3206,7 +3206,7 @@ body.is-dragging-rule * {
   }
 }
 
-/* P0 node actions, trash, and persistence feedback */
+/* Node actions, trash, and persistence feedback */
 .node-menu-dismiss {
   position: fixed;
   z-index: 79;

@@ -39,6 +39,10 @@ Anything touching custom native persistence/sync commands or `plugin-store` only
 
 Desktop development builds the sidecar through Turbo's cache. Unchanged sidecar/dependency inputs reuse the bundled outputs; source, configuration, or dependency changes invalidate the cache. Native development still runs Cargo's incremental build check. To force a sidecar rebuild, run `pnpm exec turbo run build --filter=forage-sidecar --force` before starting the desktop.
 
+## Comments
+
+Comment only what the code cannot say: a reason, constraint, workaround, or non-obvious contract. Do not restate names or types, add section dividers, or describe past behavior ("as before", "used to"). When changing code, update or delete the comments it makes wrong.
+
 ## Architecture
 
 Tauri v2 desktop shell around a TypeScript/React frontend, with narrow custom Rust commands for SQLite durability, content-addressed assets, local credential storage, and pinned server transport. Shared domain/document/protocol behavior lives in TypeScript packages and the optional Node.js server uses PostgreSQL.

@@ -48,7 +48,7 @@ export const outlineRoutes: FastifyPluginAsync<{ outline: OutlineSyncStore }> = 
     })
     const parsed = pushEventsRequestSchema.safeParse(request.body)
     if (!parsed.success) {
-      // A stale device is told to rebase even when its batch is otherwise unacceptable, as before.
+      // A stale device is told to rebase even when its batch is otherwise unacceptable.
       // The store still makes that decision, in its transaction, from the base revision alone.
       const { baseRevision } = z.object({ baseRevision: z.number().int().nonnegative() }).passthrough().parse(request.body)
       const probe = await outline.acceptEvents(principal, baseRevision, [])

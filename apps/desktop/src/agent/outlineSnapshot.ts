@@ -24,12 +24,10 @@ export function buildOutlineSnapshot(
 
   doc.descendants((node, pos) => {
     if (node.type.name !== 'listItem' || typeof node.attrs.nodeId !== 'string') return
-    // Pop ancestors that we've left.
     while (ancestors.length && pos >= ancestors[ancestors.length - 1].end)
       ancestors.pop()
 
     const text = node.firstChild?.textContent?.trim() ?? ''
-    // Skip empty AI placeholder bullets.
     if (!text && node.attrs.nodeType === 'ai') return
 
     entries.push({

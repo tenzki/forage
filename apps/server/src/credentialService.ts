@@ -71,7 +71,6 @@ export class InMemoryProviderCredentialStore implements ProviderCredentialStore 
 
 export { CredentialServiceError }
 
-/** Default deadline for one OAuth or provider validation request. */
 export const DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS = 15_000
 
 interface CodexSecret { kind: 'codex'; accessToken: string; refreshToken: string; accountId: string; expiresAt: string }
@@ -87,7 +86,6 @@ interface CredentialServiceOptions {
   encryptionKeys: EncryptionKey[]
   fetch?: typeof globalThis.fetch
   validateApiKey?: typeof validateProviderConnection
-  /** Deadline for each OAuth and provider validation request. */
   requestTimeoutMs?: number
   oauth?: {
     deviceUrl: string

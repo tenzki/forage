@@ -18,9 +18,7 @@ export interface OutlineEvents {
   tag: TagRequest
   /** Open the bullet menu at a position. */
   nodeMenu: NodeMenuRequest
-  /** A bullet is being dragged by pointer. */
   pointerDrag: PointerDragEventDetail
-  /** Open search with a query and scope. */
   openSearch: SearchRequest
   /** Open or create the daily note of a date. */
   dailyDate: DailyDateRequest

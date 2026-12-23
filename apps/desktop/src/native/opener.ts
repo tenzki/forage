@@ -4,7 +4,6 @@ import {
   revealItemInDir as pluginRevealItemInDir,
 } from '@tauri-apps/plugin-opener'
 
-/** Opens a URL in the system browser. */
 export function openUrl(url: string): Promise<void> {
   return pluginOpenUrl(url)
 }

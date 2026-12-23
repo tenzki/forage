@@ -240,7 +240,7 @@ async function openAdmittedExtensions(
  * The validated structured result of a text-only outline, converted by the same function
  * the server uses. Outlines with generated images carry local image data, which only the
  * desktop can turn into assets, so they settle without a result and the desktop places
- * them from the `emit_outline` tool result as before.
+ * them from the `emit_outline` tool result.
  */
 function settledResult(outline: EmittedOutline): { result?: StructuredResult } {
   if (outlineHasImages(outline.nodes)) return {}

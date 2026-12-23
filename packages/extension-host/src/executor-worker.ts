@@ -33,8 +33,7 @@ import {
  *
  * `validate`, `prepare` and `execute` run a skill executor. `load`, `run:start`, `tool` and
  * `run:end` serve an agent run: the worker stays warm between them, so the extension's module
- * state spans the run exactly as it did when it was imported in-process. Requests are JSON, one
- * per line; a `cancel` control line aborts an operation in flight.
+ * state spans the run. Requests are JSON, one per line; a `cancel` control line aborts an operation in flight.
  */
 export type ExtensionExecutorWorkerOperation = 'validate' | 'prepare' | 'execute' | ExtensionRunWorkerOperation
 export type ExtensionRunWorkerOperation = 'load' | 'run:start' | 'tool' | 'run:end'
@@ -202,7 +201,6 @@ function parseSecrets(value: unknown): Record<string, string | undefined> {
 export interface ExtensionWorkerSession {
   /** Run one request or apply one `cancel` control line. Rejects only for a request that cannot be parsed. */
   handle(rawRequest: unknown): Promise<void>
-  /** Abort every operation in flight. */
   abortAll(reason?: Error): void
   /** Resolves once no operation is in flight. */
   idle(): Promise<void>

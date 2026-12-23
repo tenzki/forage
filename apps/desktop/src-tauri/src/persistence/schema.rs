@@ -65,7 +65,6 @@ pub(super) fn refuse_newer(connection: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
-/// Brings the database to `SCHEMA_VERSION`.
 pub(super) fn migrate(connection: &Connection) -> StoreResult<()> {
     refuse_newer(connection)?;
     let mut version = user_version(connection)?;

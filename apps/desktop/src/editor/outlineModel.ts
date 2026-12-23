@@ -1072,7 +1072,6 @@ export function updateBulletText(
   return true
 }
 
-/** Focus an existing first direct child, or create one when a container is empty. */
 export function focusFirstChildOrCreate(editor: Editor, parentId: string, nextId: () => string): string | null {
   const parent = findBullet(editor.state.doc, parentId)
   if (!parent) return null

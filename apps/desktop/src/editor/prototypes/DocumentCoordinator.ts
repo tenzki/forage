@@ -16,7 +16,7 @@ export type DispatchResult = { accepted: true } | {
   pending: Transaction
 }
 
-/** Feasibility prototype, deliberately not wired into OutlineSession yet.
+/** Isolated feasibility fixture; production uses `editor/DocumentCoordinator.ts`.
  * Only this state runs document admission/appendTransaction; view
  * states omit those hooks. There is one capture subscriber and no native undo plugin.
  */

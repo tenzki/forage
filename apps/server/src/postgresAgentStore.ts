@@ -101,7 +101,6 @@ export class PostgresAgentStore implements AgentStore {
     }
   }
 
-  /** Whether a provider credential is connected for this owner, outline and provider. */
   async providerCredentialConnectedIn(
     connection: Queryable, credential: { id: string; ownerId: string; outlineId: string; provider: string },
   ): Promise<boolean> {

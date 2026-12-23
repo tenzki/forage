@@ -161,7 +161,6 @@ function press(editor: Editor, shortcut: string): void {
   editor.view.someProp('handleKeyDown', (handler) => handler(editor.view, event))
 }
 
-/** Id of the bullet holding the caret. */
 function caretBulletId(editor: Editor): string | null {
   const { $from } = editor.state.selection
   for (let depth = $from.depth; depth > 0; depth -= 1) {
@@ -171,7 +170,6 @@ function caretBulletId(editor: Editor): string | null {
   return null
 }
 
-/** Caret offset within its bullet's paragraph. */
 function caretOffset(editor: Editor): number {
   return editor.state.selection.$from.parentOffset
 }

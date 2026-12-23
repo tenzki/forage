@@ -223,7 +223,6 @@ function blockWords(block: ReaderBlock): number {
   return text.split(/\s+/u).filter(Boolean).length
 }
 
-/** Turn a Jina Reader response into a reader document. */
 export function parseReaderResponse(body: string, href: string, fetchedAt = Date.now()): ReaderDocument {
   const lines = body.split('\n')
   const contentAt = lines.findIndex((line) => /^Markdown Content:/u.test(line))

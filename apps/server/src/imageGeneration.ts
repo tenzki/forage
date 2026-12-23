@@ -2,7 +2,6 @@ import { verifyAssetBytes, type AssetStorage } from './assets.js'
 import type { ResolvedModelCredential } from './credentialService.js'
 import type { AssetCatalog, BoundPrincipal } from './repository.js'
 
-/** Deadline for one image generation request. */
 export const IMAGE_REQUEST_DEADLINE_MS = 5 * 60_000
 import { ProviderError } from './transcript.js'
 

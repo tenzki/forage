@@ -16,8 +16,8 @@ export interface RunPayload extends Omit<SidecarRunPayload, 'customTools'> {
 
 /**
  * Decodes and validates a run payload against the shared contract. Malformed input is
- * rejected, never repaired. Custom tools outside the approved-origin policy are dropped,
- * as before: that is policy, not shape.
+ * rejected, never repaired. Custom tools outside the approved-origin policy are dropped:
+ * that is policy, not shape.
  */
 export function decodePayload(encoded: string): RunPayload {
   const payload = decodeSidecarRunPayload(encoded)
