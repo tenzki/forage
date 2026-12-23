@@ -1,5 +1,5 @@
-export const WEB_SEARCH_TOOL_ID = 'web_search'
-export const WEB_FETCH_TOOL_ID = 'web_fetch'
+const WEB_SEARCH_TOOL_ID = 'web_search'
+const WEB_FETCH_TOOL_ID = 'web_fetch'
 export const SEARCH_OUTLINE_TOOL_ID = 'search_outline'
 
 export interface ToolOption {

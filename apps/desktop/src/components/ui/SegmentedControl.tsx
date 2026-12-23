@@ -6,7 +6,7 @@ import {
 } from 'react'
 import { cn } from './cn'
 
-export type SegmentedOption<Value extends string> = Readonly<{
+type SegmentedOption<Value extends string> = Readonly<{
   value: Value
   label: string
 }>

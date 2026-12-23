@@ -455,7 +455,7 @@ function streamingRanges(editor: Editor, rootNodeId: string, previousText: strin
 }
 
 /** Replace the generated placeholder with validated nested outline nodes. */
-export type StoredOutlineNode =
+type StoredOutlineNode =
   | { text: string; children?: StoredOutlineNode[] }
   | { image: GeneratedImageReference }
 

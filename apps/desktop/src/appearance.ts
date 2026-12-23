@@ -2,14 +2,14 @@ import { useLayoutEffect } from 'react'
 import { useSettingsStore } from './store/settingsStore'
 import type { DevicePreferences } from './store/settingsMigration'
 
-export const outlineFonts = {
+const outlineFonts = {
   default: 'var(--font-sans)',
   system: 'system-ui, sans-serif',
   serif: 'Georgia, "Times New Roman", serif',
   mono: 'var(--font-mono)',
 }
 
-export function applyAppearance(preferences: DevicePreferences, dark: boolean, reducedMotion: boolean) {
+function applyAppearance(preferences: DevicePreferences, dark: boolean, reducedMotion: boolean) {
   const root = document.documentElement
   root.dataset.theme = preferences.theme === 'system' ? dark ? 'dark' : 'light' : preferences.theme
   root.dataset.reduceMotion = String(preferences.followSystemMotion && reducedMotion)

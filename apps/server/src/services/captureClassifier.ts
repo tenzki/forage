@@ -5,14 +5,14 @@ import { AgentStoreError } from '../errors.js'
 import { runBoundedDispatcher, type DispatcherClassifier } from '../automation.js'
 import { planAutomationAdmissions, type AutomationEnvironment } from '../domain/automation.js'
 
-export interface DispatcherAgentContext {
+interface DispatcherAgentContext {
   ownerId: string
   outlineId: string
   agent: AgentDefinition
 }
 
 /** How long one dispatcher model call may take. */
-export const DEFAULT_CLASSIFICATION_DEADLINE_MS = 15_000
+const DEFAULT_CLASSIFICATION_DEADLINE_MS = 15_000
 
 export interface CaptureClassifierOptions {
   store: Pick<AgentStore, 'automationContext' | 'completeClassification' | 'failClassification'>

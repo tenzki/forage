@@ -50,7 +50,7 @@ let pendingView: EditorView | null = null
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 
 /** The external href of an anchor, or null for internal links and non-links. */
-export function externalAnchorHref(target: EventTarget | null): { anchor: HTMLElement; href: string } | null {
+function externalAnchorHref(target: EventTarget | null): { anchor: HTMLElement; href: string } | null {
   const anchor = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null
   if (!anchor || anchor.dataset.internalNodeId) return null
   const href = anchor.getAttribute('href') ?? ''
@@ -270,7 +270,7 @@ function showCard(view: EditorView, target: HoverTarget): void {
   position(target.anchor)
 }
 
-export function hideCard(): void {
+function hideCard(): void {
   pendingView = null
   if (showTimer) { clearTimeout(showTimer); showTimer = null }
   if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
@@ -346,5 +346,3 @@ export const LinkCards = Extension.create({
     })]
   },
 })
-
-export { readPreview }

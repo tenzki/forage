@@ -9,7 +9,7 @@
 
 import type { ActivityCall, ActivityEntry, ActivityStatus } from './activity'
 
-export interface SkillIteration {
+interface SkillIteration {
   call: ActivityCall
   /** 1-based version this run wrote, or null for an answer, a failure or a reply still running. */
   version: number | null

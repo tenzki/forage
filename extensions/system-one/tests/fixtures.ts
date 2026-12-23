@@ -1,6 +1,5 @@
 import type {
   ExtensionJsonObject,
-  ExtensionSkillAdmittedPlan,
   ExtensionSkillContextSnapshot,
 } from '@forage/extension-api'
 import type { PreparedSystemOneData, SystemOneConfiguration, SystemOneEvaluation } from '../src/index.js'
@@ -61,14 +60,6 @@ export const preparedData: PreparedSystemOneData = {
     { id: 'constraints', text: 'Constraints', documentOrder: 7, provenance: 'explicit-link' },
     { id: 'constraint-one', text: 'Must work locally', documentOrder: 8, provenance: 'explicit-link' },
   ],
-}
-
-export const admittedPlan: ExtensionSkillAdmittedPlan = {
-  selectedNodeIds: ['idea-a', 'idea-b'],
-  requestedReferenceIds: ['idea-a', 'idea-b'],
-  admittedReferenceIds: ['idea-a', 'idea-b'],
-  annotations: [],
-  data: JSON.parse(JSON.stringify(preparedData)) as ExtensionJsonObject,
 }
 
 export function scoreConfiguration(overrides: Partial<SystemOneConfiguration> = {}): SystemOneConfiguration {

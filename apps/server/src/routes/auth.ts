@@ -18,7 +18,7 @@ import {
  * - `outline`: bound, the route's outline is the credential's outline, and it is seeded.
  * - `sync-outline`: as `outline`, but reports an unseeded outline before a mismatched one.
  */
-export interface OpenRouteAuth { access: 'public' | 'self' }
+interface OpenRouteAuth { access: 'public' | 'self' }
 export interface TokenRouteAuth { access: 'token' | 'bound' | 'seeding' | 'ready' | 'outline' | 'sync-outline'; scope: TokenScope }
 export type RouteAuth = OpenRouteAuth | TokenRouteAuth
 
@@ -32,7 +32,7 @@ declare module 'fastify' {
 
 type AuthPorts = TokenAuthenticator & Pick<OutlineSyncStore, 'outlineState'>
 
-export function routeOutlineId(params: unknown): string {
+function routeOutlineId(params: unknown): string {
   return z.object({ outlineId: z.string().min(1).max(128) }).parse(params).outlineId
 }
 

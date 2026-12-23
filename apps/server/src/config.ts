@@ -26,10 +26,10 @@ const environmentSchema = z.object({
   FORAGE_SUPADATA_API_KEY: z.string().trim().min(1).max(2_000).optional(),
 }).passthrough()
 
-export interface AgentEncryptionKey { version: number; keyBase64: string }
+interface AgentEncryptionKey { version: number; keyBase64: string }
 
 /** The Pi Durable the server runs agents on requires this Node.js version. */
-export const MINIMUM_NODE_VERSION = '22.19.0'
+const MINIMUM_NODE_VERSION = '22.19.0'
 
 /** Fail fast when the running Node.js is older than the Pi Durable supports. */
 export function assertSupportedNodeVersion(version: string = process.versions.node): void {

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { modelProviderSchema, providerModelIdSchema } from '../providers'
 import {
-  agentDefinitionSchema,
+  legacyAgentDefinitionSchema,
   customToolDefinitionSchema,
   legacySkillDefinitionSchema,
   portableAgentDefinitionSchema,
@@ -14,10 +14,11 @@ function duplicate(values: string[]): string | undefined {
   return values.find((value) => seen.has(value) || !seen.add(value))
 }
 
+/** @deprecated Version-1 configuration accepted only at migration boundaries. */
 export const legacyAgentConfigurationSchema = z.object({
   version: z.literal(1),
   revision: z.number().int().nonnegative(),
-  agents: z.array(agentDefinitionSchema).max(100),
+  agents: z.array(legacyAgentDefinitionSchema).max(100),
   skills: z.array(legacySkillDefinitionSchema).max(200),
   customTools: z.array(customToolDefinitionSchema).max(100),
   globallyEnabledToolIds: uniqueToolIdsSchema,
@@ -75,8 +76,6 @@ function validateConfiguration(
   }
 }
 
-/** @deprecated Version-1 configuration accepted only at migration boundaries. */
-export const agentConfigurationSchema = legacyAgentConfigurationSchema
 export type AgentConfiguration = z.infer<typeof legacyAgentConfigurationSchema>
 export type PortableAgentConfigurationV2 = z.infer<typeof portableAgentConfigurationV2Schema>
 export type PortableAgentConfiguration = z.infer<typeof portableAgentConfigurationSchema>

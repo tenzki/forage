@@ -1,6 +1,6 @@
 import type { RunThread } from '@forage/agent-contracts'
 
-export type ActivityKind = 'skill' | 'command' | 'thinking' | 'tool' | 'output' | 'error'
+type ActivityKind = 'skill' | 'command' | 'thinking' | 'tool' | 'output' | 'error'
 export type ActivityStatus = 'running' | 'complete' | 'error' | 'cancelled'
 
 export interface ActivityEntry {

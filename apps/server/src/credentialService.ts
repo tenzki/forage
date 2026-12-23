@@ -71,7 +71,7 @@ export class InMemoryProviderCredentialStore implements ProviderCredentialStore 
 
 export { CredentialServiceError }
 
-export const DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS = 15_000
+const DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS = 15_000
 
 interface CodexSecret { kind: 'codex'; accessToken: string; refreshToken: string; accountId: string; expiresAt: string }
 interface ApiKeySecret { kind: 'api_key'; apiKey: string }

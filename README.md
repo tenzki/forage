@@ -37,6 +37,9 @@ pnpm dev       # starts PostgreSQL, applies migrations, then runs the API, Tauri
 
 On a fresh development database, run `pnpm server:bootstrap` once before connecting the desktop to the server. It prints the initial credentials exactly once; the first desktop then seeds the server with its outline. To work only on the local-first desktop app without PostgreSQL or the API, use `pnpm dev:desktop`. For server connection, tokens, and the Notes API, see [Optional Server Backend](docs/server-backend.md).
 
+## Check for unused code
+
+Run `pnpm knip` from the repository root to report unused files, exports, types and dependencies across the workspaces. Use `pnpm knip --dependencies` for a dependency audit. Both commands exit with a nonzero status when they find issues and leave files unchanged. Check dynamic entry points in [knip.jsonc](knip.jsonc) before removing anything.
 
 ## Built on Pi
 

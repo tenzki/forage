@@ -6,7 +6,7 @@ import {
 } from '@forage/agent-contracts'
 import { collectInternalLinkReferences } from '../editor/internalLinks'
 
-export const AGENT_CONTEXT_MAX_NODES = 100
+const AGENT_CONTEXT_MAX_NODES = 100
 export const AGENT_CONTEXT_MAX_CHARACTERS = 40_000
 
 interface OutlineEntry {
@@ -25,7 +25,7 @@ export interface ResolvedExtensionSkillContext {
   admittedReferenceIds: string[]
 }
 
-export interface ReferencedContextGroup {
+interface ReferencedContextGroup {
   targetId: string
   label: string
   nodeIds: string[]

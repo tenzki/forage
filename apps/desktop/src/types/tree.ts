@@ -16,20 +16,8 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue }
 
-/** Distinguishes user-written bullets from agent-generated ones (EDIT-04). */
-export type NodeType = 'user' | 'ai'
-
-/** User-facing behavior of a list item; provenance remains in NodeType. */
+/** User-facing behavior of a list item, independent of its author. */
 export type BulletKind = 'bullet' | 'todo'
-
-/** Attributes we attach to every listItem in the document. */
-export interface BulletAttrs {
-  nodeId: string
-  nodeType: NodeType
-  collapsed: boolean
-  bulletKind: BulletKind
-  completed: boolean
-}
 
 /** A branch held outside the live editor until it is restored or purged. */
 export interface TrashEntry {

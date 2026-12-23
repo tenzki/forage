@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 /** Limits and primitives shared by the extension contract modules. Not part of the package entry. */
 
-export const MAX_JSON_CHARS = 100_000
+const MAX_JSON_CHARS = 100_000
 export const MAX_DIAGNOSTICS = 100
 export const MAX_EXTENSIONS = 128
 export const MAX_TOOLS = 64

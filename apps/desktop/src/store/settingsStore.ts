@@ -19,7 +19,6 @@ import {
 } from './settingsState'
 
 export type { CodexAuthMode, SettingsState } from './settingsState'
-export type { SettingsRepository } from './settingsRepository'
 
 // Image generation consumes additional Codex/API limits and remains opt-in globally.
 const DEFAULT_ENABLED_TOOLS = ['web_search', 'web_fetch']

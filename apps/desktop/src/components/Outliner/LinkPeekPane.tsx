@@ -49,7 +49,7 @@ const CLIPPED_FEEDBACK_MS = 1800
 /** Skills tried, in order, for "Summarize into outline". */
 const SUMMARY_SKILLS = ['research', 'ask']
 
-export function splitUrl(href: string): { host: string; rest: string } {
+function splitUrl(href: string): { host: string; rest: string } {
   try {
     const url = new URL(href)
     const rest = `${url.pathname}${url.search}`.replace(/^\/$/u, '')

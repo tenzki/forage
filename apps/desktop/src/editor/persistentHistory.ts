@@ -18,7 +18,7 @@ export interface PersistentHistoryState {
   redo: ChangeGroup[]
 }
 
-export interface HistoryRecord {
+interface HistoryRecord {
   localSequence: number
   supersededBy?: string | null
   envelope: EventEnvelope
@@ -26,7 +26,7 @@ export interface HistoryRecord {
 
 export type HistoryPageReader = (beforeSequence: number, limit: number) => Promise<readonly HistoryRecord[]>
 
-export function isHistoryReset(event: EventEnvelope, localDeviceId?: string): boolean {
+function isHistoryReset(event: EventEnvelope, localDeviceId?: string): boolean {
   const external = (event.origin === 'server'
     || (localDeviceId !== undefined && event.deviceId !== localDeviceId))
     && (event.type === 'document.steps_applied'

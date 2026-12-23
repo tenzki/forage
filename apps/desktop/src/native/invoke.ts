@@ -3,7 +3,7 @@ import { invoke as tauriInvoke, isTauri, type InvokeArgs, type InvokeOptions } f
 export { isTauri }
 
 /** Code used when a rejection carried no code: a legacy string, or a failure outside the command. */
-export const UNKNOWN_NATIVE_ERROR = 'unknown'
+const UNKNOWN_NATIVE_ERROR = 'unknown'
 
 /**
  * A rejected native command. `code` is the native layer's stable error code;

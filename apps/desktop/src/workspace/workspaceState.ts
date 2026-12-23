@@ -1,6 +1,6 @@
 export type PaneLocation = { kind: 'outline'; nodeId: string | null }
   | { kind: 'web'; href: string; sourceNodeId?: string }
-export interface PaneVisit { location: PaneLocation; scrollTop: number }
+interface PaneVisit { location: PaneLocation; scrollTop: number }
 export interface WorkspacePane {
   id: string
   width: number
@@ -24,7 +24,7 @@ export type WorkspaceAction =
   | { type: 'width'; id: string; width: number }
   | { type: 'resizePair'; id: string; delta: number; minimum: number; leftWidth?: number; rightWidth?: number }
 
-export const HOME: PaneLocation = { kind: 'outline', nodeId: null }
+const HOME: PaneLocation = { kind: 'outline', nodeId: null }
 export function initialWorkspace(id = 'primary'): WorkspaceState {
   return { panes: [{ id, width: 480, current: { location: HOME, scrollTop: 0 }, back: [], forward: [] }],
     activePaneId: id, lastOutlinePaneId: id }

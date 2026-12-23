@@ -183,7 +183,7 @@ export async function loginWithChatGpt(
   return exchangeCode(code, signal)
 }
 
-export async function refreshCodexCredential(
+async function refreshCodexCredential(
   credential: CodexOAuthCredential,
   signal?: AbortSignal,
 ): Promise<CodexOAuthCredential> {

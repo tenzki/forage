@@ -33,7 +33,7 @@ import {
 } from '../sync/syncEngine'
 import type { JsonValue } from '../types/tree'
 
-export type StorageBackend = { kind: 'local' } | { kind: 'server'; origin: string }
+type StorageBackend = { kind: 'local' } | { kind: 'server'; origin: string }
 
 export interface OutlineSessionRepository extends SyncRepository {
   eventsBefore(outlineId: string, localSequence: number, limit: number): Promise<StoredEventRecord[]>

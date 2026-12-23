@@ -8,7 +8,7 @@ const paths = {
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
   home: 'm3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9',
 } as const
-export type IconName = keyof typeof paths
+type IconName = keyof typeof paths
 interface Props { name: IconName; class?: string; size?: number }
 const { name, class: className, size = 24 } = Astro.props
 ---

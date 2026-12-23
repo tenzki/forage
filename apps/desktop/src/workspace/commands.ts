@@ -3,7 +3,7 @@ import { currentBulletId, findBullet } from '../editor/outlineModel'
 import { canClosePane, type PaneLocation } from './workspaceState'
 import type { WorkspaceController } from './WorkspaceController'
 
-export const applePlatform = () => /Mac|iPhone|iPad|iPod/u.test(`${navigator.platform} ${navigator.userAgent}`)
+const applePlatform = () => /Mac|iPhone|iPad|iPod/u.test(`${navigator.platform} ${navigator.userAgent}`)
 export type PaneCommand = 'openRight' | 'split' | 'previous' | 'next' | 'close'
 export const paneCommands = definitions as Array<{ id: PaneCommand; label: string; key: string; code: string; nativeKeyCode: number; shift: boolean; alt: boolean }>
 export function commandBinding(id: PaneCommand): string {

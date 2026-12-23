@@ -29,7 +29,7 @@ export type SkillDraft = LlmSkillDraft | ExtensionSkillDraft
 
 export const DEFAULT_AGENT_ID = 'general-agent'
 
-export const DEFAULT_AGENTS: AgentDefinition[] = [{
+const DEFAULT_AGENTS: AgentDefinition[] = [{
   id: DEFAULT_AGENT_ID,
   name: 'General assistant',
   description: 'General-purpose outline assistant',

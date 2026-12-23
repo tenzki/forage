@@ -11,7 +11,7 @@ const messages = {
   failed: 'MCP: Sign-in failed. Check the server setup and try again.', transient: 'MCP: Authorization service is unavailable. Retry explicitly.',
   review_required: 'MCP: Review and save access in Settings before using this server.',
 }
-export class McpAuthorizationError extends Error {
+class McpAuthorizationError extends Error {
   constructor(public readonly reason: keyof typeof messages) { super(messages[reason]) }
 }
 type WorkerResult = { credential: McpOAuthCredential; connection?: McpConnection }

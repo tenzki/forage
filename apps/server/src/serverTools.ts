@@ -10,7 +10,7 @@ export interface PublicReaderResult {
   publishedAt?: string
   truncated?: boolean
 }
-export interface PublicReader { read(url: string, signal: AbortSignal): Promise<PublicReaderResult> }
+interface PublicReader { read(url: string, signal: AbortSignal): Promise<PublicReaderResult> }
 
 export class DuckDuckGoSearchProvider {
   constructor(private readonly fetch: typeof globalThis.fetch = globalThis.fetch) {}

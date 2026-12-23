@@ -36,12 +36,12 @@ export interface SkillExecutionHandle {
   cancel: () => void
 }
 
-export interface SkillExecutionSettings extends LocalSkillSettings {
+interface SkillExecutionSettings extends LocalSkillSettings {
   agents: readonly AgentDefinition[]
   skills: readonly SkillDefinition[]
 }
 
-export type SkillExecutionRepository = ExtensionSkillRepository & ServerSkillRepository & LocalSkillRepository
+type SkillExecutionRepository = ExtensionSkillRepository & ServerSkillRepository & LocalSkillRepository
 
 /** Everything execution needs from outside the agent layer, supplied by the composition root. */
 export interface SkillExecutionEnvironment {

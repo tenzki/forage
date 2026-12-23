@@ -3,7 +3,7 @@ import type { ActivityEvent, ActivityPhase, ActivityReporter } from './activity'
 import { fromRuntimeEvent } from './activityCalls'
 
 /** Fields a strategy may add to the call-level event of its run. */
-export type RunActivityFields = Pick<ActivityEvent, 'detail' | 'note' | 'thread' | 'answer' | 'placementPending'>
+type RunActivityFields = Pick<ActivityEvent, 'detail' | 'note' | 'thread' | 'answer' | 'placementPending'>
 
 /**
  * The one reporter of a skill run's activity. It owns the call id, label, invoking

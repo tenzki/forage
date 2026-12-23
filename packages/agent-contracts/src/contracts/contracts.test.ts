@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   activityEventSchema,
   admitExtensionSkillPreparedPlan,
-  agentConfigurationSchema,
-  agentDefinitionSchema,
+  legacyAgentConfigurationSchema,
+  legacyAgentDefinitionSchema,
   customToolDefinitionSchema,
   extensionSkillDefinitionSchema,
   extensionSkillRunInputSchema,
@@ -60,7 +60,7 @@ const prepared = {
 
 describe('agent runtime contracts', () => {
   it('parses strict LLM and generic extension-backed definitions', () => {
-    expect(agentDefinitionSchema.parse(agent)).toEqual(agent)
+    expect(legacyAgentDefinitionSchema.parse(agent)).toEqual(agent)
     expect(skillDefinitionSchema.parse(llmSkill)).toEqual(llmSkill)
     expect(extensionSkillDefinitionSchema.parse(extensionSkill)).toEqual(extensionSkill)
     expect(() => extensionSkillDefinitionSchema.parse({ ...extensionSkill, configuration: { apiKey: 'secret' } })).toThrow(/secret/i)
@@ -81,7 +81,7 @@ describe('agent runtime contracts', () => {
   })
 
   it('migrates historical configuration to LLM skills without semantic drift', () => {
-    const version1 = agentConfigurationSchema.parse({
+    const version1 = legacyAgentConfigurationSchema.parse({
       version: 1, revision: 7, agents: [{ ...agent, credentialRef: 'credential-1' }],
       skills: [legacySkill], customTools: [], globallyEnabledToolIds: ['web_fetch'],
     })

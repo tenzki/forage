@@ -120,7 +120,7 @@ export function createTurnExtension(options: {
   return { registry, durableTools }
 }
 
-export function imageSnapshot(images: ImageReferences): Record<string, OutlineImage> {
+function imageSnapshot(images: ImageReferences): Record<string, OutlineImage> {
   return images instanceof Map ? Object.fromEntries(images) : images.snapshot?.() ?? {}
 }
 

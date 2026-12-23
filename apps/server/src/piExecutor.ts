@@ -59,7 +59,7 @@ export async function createServerPiModel(credential: ResolvedModelCredential, m
  * Images `generate_image` created in this run. The model references them by `imageId`
  * in `emit_outline`; each resolves to the completed content-addressed asset.
  */
-export class ServerImageReferences implements ImageReferences {
+class ServerImageReferences implements ImageReferences {
   private readonly images = new Map<string, OutlineImage>()
 
   register(asset: { assetId: string; alt: string }): string {
@@ -78,7 +78,7 @@ export class ServerImageReferences implements ImageReferences {
 }
 
 /** Give each generated asset an `imageId` the result can place; other tools pass through. */
-export function withImageReferences(tool: RuntimeTool, images: ServerImageReferences): RuntimeTool {
+function withImageReferences(tool: RuntimeTool, images: ServerImageReferences): RuntimeTool {
   if (tool.id !== 'generate_image') return tool
   return {
     ...tool,

@@ -32,7 +32,7 @@ export interface AutomationCapture {
 }
 
 /** A capture whose matching policy delegates skill selection to a dispatcher model. */
-export interface ClassificationRequest {
+interface ClassificationRequest {
   policyId: string
   policyRevision: number
   agentId: string

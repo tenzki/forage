@@ -243,7 +243,7 @@ function toIntent(input: ServerInvocationIntent | RunInput): ServerInvocationInt
   })
 }
 
-export class ServerAgentExecutionError extends Error {
+class ServerAgentExecutionError extends Error {
   constructor(public readonly run: RunDetail) {
     super(run.error?.message ?? `Server agent run ${run.status}.`)
     this.name = 'ServerAgentExecutionError'

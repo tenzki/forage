@@ -134,7 +134,7 @@ export async function executePreparedExtensionSkill(
   return parsed
 }
 
-export function extensionRunSnapshot(
+function extensionRunSnapshot(
   prepared: PreparedExtensionSkillInvocation,
   runId: string,
   outlineId: string,

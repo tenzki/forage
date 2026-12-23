@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   activityEventSchema,
-  agentConfigurationSchema,
+  legacyAgentConfigurationSchema,
   portableAgentConfigurationV2Schema,
   portableAgentConfigurationSchema,
   migrateAgentConfiguration,
@@ -25,7 +25,7 @@ export const agentConfigurationPublishRequestSchema = z.object({
   configuration: z.union([
     portableAgentConfigurationSchema,
     portableAgentConfigurationV2Schema,
-    agentConfigurationSchema,
+    legacyAgentConfigurationSchema,
   ]),
 }).strict().refine(
   ({ baseRevision, configuration }) => configuration.revision === baseRevision + 1,
@@ -41,7 +41,7 @@ const supportedAgentConfigurationResponseSchema = z.object({
   configuration: z.union([
     portableAgentConfigurationSchema,
     portableAgentConfigurationV2Schema,
-    agentConfigurationSchema,
+    legacyAgentConfigurationSchema,
   ]),
   publishedAt: timestamp,
 }).strict()

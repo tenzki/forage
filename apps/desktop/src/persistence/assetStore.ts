@@ -5,7 +5,7 @@ import {
   type GeneratedImageReference,
 } from '../editor/generatedImage'
 
-export interface AssetMetadata {
+interface AssetMetadata {
   assetId: string
   mediaType: 'image/png' | 'image/jpeg' | 'image/webp'
   byteSize: number

@@ -33,7 +33,7 @@ export interface DocumentEventContext {
   origin?: 'desktop' | 'server' | 'migration'
 }
 
-export type { CompensationMetadata, EditorDomainMutation } from './transactionMeta'
+export type { EditorDomainMutation } from './transactionMeta'
 
 /** Raw key for callers that set the metadata themselves; prefer `domainMutationMeta`. */
 export const DOMAIN_MUTATION_META = domainMutationMeta.key
@@ -56,7 +56,7 @@ export interface CapturedDocumentEvent {
   after: Record<string, unknown>
 }
 
-export type CapturedTrashEvent = Omit<CapturedDocumentEvent, 'type' | 'payload'> & (
+type CapturedTrashEvent = Omit<CapturedDocumentEvent, 'type' | 'payload'> & (
   | {
     type: 'trash.entry_added'
     payload: { entry: Record<string, unknown>; document: SerializedStepBatch }

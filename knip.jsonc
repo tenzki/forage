@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/knip/schema-jsonc.json",
+  "workspaces": {
+    ".": {
+      "ignoreBinaries": ["podman"]
+    },
+    "apps/desktop": {
+      // The root Vitest project already resolves desktop tests and setup from the repo root.
+      "vitest": false
+    },
+    "extensions/image-generation": {
+      "ignoreBinaries": ["codex"]
+    },
+    "apps/desktop/src-tauri/resources/pi/sidecar": {
+      // Vite bundles these as independent processes in build.mjs.
+      "entry": [
+        "management.ts!",
+        "mcp-management.ts!",
+        "mcp-oauth.ts!",
+        "executor.ts!",
+        "executor-process.ts!",
+        "executor-worker.ts!",
+        "validation-worker.ts!"
+      ],
+      // The reference extension is loaded by path from extensions/supplied.json.
+      "ignoreDependencies": ["@forage/extensions"]
+    }
+  }
+}

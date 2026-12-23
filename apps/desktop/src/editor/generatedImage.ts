@@ -6,7 +6,7 @@ import {
   OutlineListItemSchema,
 } from '@forage/document'
 
-export const MAX_GENERATED_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_GENERATED_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_DATA_URL_CHARS = Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 32
 const DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/
 
@@ -22,7 +22,7 @@ export interface GeneratedImageReference {
 
 const ASSET_ID = /^[a-f0-9]{64}$/
 
-export function validateGeneratedImageReference(value: unknown): GeneratedImageReference | null {
+function validateGeneratedImageReference(value: unknown): GeneratedImageReference | null {
   if (!value || typeof value !== 'object') return null
   const image = value as Partial<GeneratedImageReference>
   const alt = typeof image.alt === 'string' ? image.alt.trim() : ''

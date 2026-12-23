@@ -16,7 +16,7 @@ import {
 const STDOUT_LINE_LIMIT = 2_000_000
 const DEFAULT_TIMEOUT_MS = 20_000
 
-export interface ExtensionExecutorAdmissionRequest {
+interface ExtensionExecutorAdmissionRequest {
   catalog: ExtensionCatalog
   localConfiguration: ExtensionConfiguration
   portableConfigurationRevision: number
@@ -27,7 +27,7 @@ export interface ExtensionExecutorAdmissionRequest {
   hostAdmittedReferenceIds: string[]
 }
 
-export interface ExtensionExecutorCallbacks {
+interface ExtensionExecutorCallbacks {
   signal?: AbortSignal
   onProgress?: (progress: ExtensionProgress) => void
   onLog?: (entry: ExtensionLogEntry) => void
@@ -57,7 +57,7 @@ interface PendingRequest {
   removeAbort?: () => void
 }
 
-export class ExtensionExecutorClient implements ExtensionExecutorBridge {
+class ExtensionExecutorClient implements ExtensionExecutorBridge {
   private process: SidecarProcess | null = null
   private pending = new Map<string, PendingRequest>()
   private sequence = 0
@@ -217,10 +217,6 @@ export class ExtensionExecutorClient implements ExtensionExecutorBridge {
 let bridge: ExtensionExecutorBridge | null = null
 export function extensionExecutorBridge(): ExtensionExecutorBridge {
   return (bridge ??= new ExtensionExecutorClient())
-}
-
-export function setExtensionExecutorBridgeForTests(value: ExtensionExecutorBridge | null): void {
-  bridge = value
 }
 
 function message(error: unknown): string {

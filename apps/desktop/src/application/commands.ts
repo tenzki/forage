@@ -5,7 +5,7 @@
 export type ApplicationCommandId = 'toggleSidebar' | 'toggleActivitySidebar' | 'toggleSettings' | 'toggleShortcuts'
 
 /** One key combination, pressed with the primary modifier (Command or Control). */
-export interface ApplicationKeyChord {
+interface ApplicationKeyChord {
   /** Matches `KeyboardEvent.key`. */
   key?: string
   /** Matches `KeyboardEvent.code`, for keys whose character depends on the layout. */

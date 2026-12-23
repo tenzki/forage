@@ -21,7 +21,6 @@ export const legacyAgentDefinitionSchema = portableAgentDefinitionSchema.extend(
   credentialRef: runtimeIdSchema.optional(),
 }).strict()
 
-export const agentDefinitionSchema = legacyAgentDefinitionSchema
 export type AgentDefinition = z.infer<typeof legacyAgentDefinitionSchema>
 export type PortableAgentDefinition = z.infer<typeof portableAgentDefinitionSchema>
 

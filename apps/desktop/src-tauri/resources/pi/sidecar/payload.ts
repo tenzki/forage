@@ -1,10 +1,8 @@
 import type { LocalExtensionSnapshot, McpRunConnection } from '@forage/agent-contracts'
-import { decodeSidecarRunPayload, SIDECAR_MAX_PAYLOAD_CHARACTERS, type SidecarRunPayload } from '@forage/protocol/sidecar'
+import { decodeSidecarRunPayload, type SidecarRunPayload } from '@forage/protocol/sidecar'
 
 import { validateCustomTool, type CustomToolConfig } from './tools'
 import { fingerprintAdmission, type PiTurnRequest, type RunThread } from '@forage/pi-runtime'
-
-export const MAX_PAYLOAD_BYTES = SIDECAR_MAX_PAYLOAD_CHARACTERS
 
 /** A validated run payload whose custom tools passed the sidecar's origin policy. */
 export interface RunPayload extends Omit<SidecarRunPayload, 'customTools'> {

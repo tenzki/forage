@@ -17,7 +17,7 @@ export const SERVER_CALL_MESSAGES = {
 type ServerCallErrorCode = keyof typeof SERVER_CALL_MESSAGES
 
 /** The server's error code of a rejected native server command, if it relayed one. */
-export function serverErrorCode(error: unknown): string | null {
+function serverErrorCode(error: unknown): string | null {
   return nativeError(error).serverCode ?? null
 }
 

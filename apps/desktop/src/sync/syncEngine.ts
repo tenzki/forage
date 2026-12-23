@@ -78,7 +78,7 @@ const PENDING_READ_LIMIT = 1_000
 const MAX_REBASES = 5
 
 /** The outline stream protocol version this client speaks. */
-export const STREAM_VERSION = 1
+const STREAM_VERSION = 1
 
 /**
  * A contiguous run of authoritative events delivered over the server stream.

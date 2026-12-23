@@ -1,7 +1,5 @@
 import { appDataDir } from '../native/paths'
 import { probeRuntime, type RuntimeStatus } from '../native/runtimeProbe'
-
-export type PiRuntimeStatus = RuntimeStatus
 import { mcpConnectionAvailable, mcpOAuthTokenRequestSchema, mcpOAuthRequiredSchema, type McpRunConnection } from '@forage/agent-contracts'
 import { isSidecarEventType, sidecarEventSchema, SIDECAR_MAX_EVENT_CHARACTERS } from '@forage/protocol/sidecar'
 import { reportBackgroundError } from '../lib/errors'

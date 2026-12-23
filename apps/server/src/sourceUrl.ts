@@ -96,7 +96,7 @@ function xIdentity(submittedUrl: string, url: URL, _host: string): PublicSourceI
   }
 }
 
-export function isPublicAddress(address: string): boolean {
+function isPublicAddress(address: string): boolean {
   const version = isIP(address)
   if (version === 4) {
     const [a, b] = address.split('.').map(Number)

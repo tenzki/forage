@@ -9,7 +9,7 @@ import { serverRunManager } from './serverRunManager'
 import { createSkillExecution, type SkillExecutionEnvironment } from './skillExecutionService'
 import { previewSkillContext } from './skillPreview'
 
-export type { SkillExecutionHandle, SkillExecutionObservers, SkillExecutionRequest } from './skillExecutionService'
+export type { SkillExecutionHandle } from './skillExecutionService'
 
 /**
  * Composition root of skill execution: the only place that reads the settings,

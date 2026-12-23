@@ -17,7 +17,7 @@ interface Navigation {
   clearGuard: () => void
   restore: (route: SettingsRoute, returnAction?: () => void) => void
 }
-export const SettingsNavigationContext = createContext<Navigation | null>(null)
+const SettingsNavigationContext = createContext<Navigation | null>(null)
 export const useSettingsNavigation = () => useContext(SettingsNavigationContext)
 
 export function useSettingsRouter() {

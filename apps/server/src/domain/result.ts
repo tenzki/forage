@@ -8,7 +8,7 @@ import type { AgentRunResult, CallVersion } from '../agentStore.js'
 import { requireLiveCanonicalNode } from './outline.js'
 
 /** Provenance keeps at most this many source URLs per result event. */
-export const MAX_PROVENANCE_SOURCE_URLS = 20
+const MAX_PROVENANCE_SOURCE_URLS = 20
 
 export interface ResultRun {
   id: string

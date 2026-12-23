@@ -1,4 +1,4 @@
-export type OutlineCommandId = 'todo' | 'done' | 'open' | 'bullet' | 'note'
+type OutlineCommandId = 'todo' | 'done' | 'open' | 'bullet' | 'note'
 
 export interface OutlineCommandDefinition {
   id: OutlineCommandId

@@ -7,6 +7,7 @@ node_modules/
 .turbo/
 .local/
 .ant-colony/
+/.claude/worktrees/
 
 # Local secrets and machine-specific settings; .env.example is the tracked template.
 .env

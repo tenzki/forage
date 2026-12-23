@@ -4,7 +4,7 @@ import { mcpSnapshotSchema } from '../mcp'
 import { modelProviderSchema } from '../providers'
 import { computeProfileSchema } from './configuration'
 import {
-  agentDefinitionSchema,
+  legacyAgentDefinitionSchema,
   customToolDefinitionSchema,
   legacySkillDefinitionSchema,
   llmSkillDefinitionSchema,
@@ -41,7 +41,7 @@ export const runInputSchema = z.object({
   baseRevision: z.number().int().nonnegative(),
   configurationRevision: z.number().int().nonnegative(),
   credentialRef: runtimeIdSchema,
-  agent: agentDefinitionSchema,
+  agent: legacyAgentDefinitionSchema,
   computeProfile: computeProfileSchema.optional(),
   skill: z.union([legacySkillDefinitionSchema, llmSkillDefinitionSchema]),
   effectiveToolIds: uniqueToolIdsSchema,

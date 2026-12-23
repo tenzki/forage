@@ -22,7 +22,7 @@ export interface SkillRun {
 }
 
 /** A tool as the inventories list it for admission. */
-export interface ToolAvailability {
+interface ToolAvailability {
   id: string
   available: boolean
 }

@@ -29,7 +29,7 @@ type Transport = Pick<
   | 'configuration' | 'publishConfiguration' | 'computeProfile' | 'publishComputeProfile' | 'credential'
   | 'readiness' | 'enrollApiKey' | 'startDeviceAuthorization' | 'pollDeviceAuthorization'
 >
-export type ServerReadiness = Awaited<ReturnType<Transport['readiness']>>
+type ServerReadiness = Awaited<ReturnType<Transport['readiness']>>
 
 /** Everything the provisioning flow touches outside its own state. */
 export interface ServerProvisioningDependencies {

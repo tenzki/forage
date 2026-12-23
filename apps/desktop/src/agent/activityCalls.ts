@@ -5,7 +5,7 @@ import type { LocalAgentRunHistory } from '../persistence/eventStore'
 import { parseSteeredPrompt } from './skillRuns'
 
 /** Newest calls are kept; older ones fall off the sidebar. */
-export const MAX_ACTIVITY_CALLS = 100
+const MAX_ACTIVITY_CALLS = 100
 
 function phaseStatus(event: ActivityEvent): ActivityStatus {
   if (event.status) return event.status

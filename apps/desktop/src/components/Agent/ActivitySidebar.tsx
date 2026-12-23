@@ -625,5 +625,3 @@ export function ActivitySidebar({
     </aside>
   )
 }
-
-export { durationLabel }

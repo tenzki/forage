@@ -18,7 +18,7 @@ type DomainMutation =
   | { type: 'trash'; operation: 'add' | 'restore' | 'purge'; entry: TrashEntry }
   | { type: 'shortcuts'; before: OutlineShortcut[]; after: OutlineShortcut[] }
 
-export function shortcutId(shortcut: OutlineShortcut): string {
+function shortcutId(shortcut: OutlineShortcut): string {
   if (shortcut.type === 'search') {
     return `search:${shortcut.scopeId ?? 'all'}:${shortcut.target}`
   }

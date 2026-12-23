@@ -1,6 +1,6 @@
 import { invoke } from '../native/invoke'
 
-export const SERVER_PROVISIONING_STEPS = [
+const SERVER_PROVISIONING_STEPS = [
   'connection',
   'outline',
   'synchronization',
