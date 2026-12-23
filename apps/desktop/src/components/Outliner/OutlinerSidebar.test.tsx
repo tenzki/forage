@@ -252,6 +252,9 @@ describe('outliner sidebar', () => {
     expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page')
     expect(screen.getByRole('button', { name: 'Inbox' }).getAttribute('aria-current')).toBeNull()
 
+    act(() => setZoom(editor, 'alpha'))
+    expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page')
+
     act(() => setZoom(editor, 'inbox'))
     expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBeNull()
     expect(screen.getByRole('button', { name: 'Inbox' }).getAttribute('aria-current')).toBe('page')

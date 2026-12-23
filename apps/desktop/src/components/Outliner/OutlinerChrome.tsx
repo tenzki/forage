@@ -86,6 +86,7 @@ function Toolbar({ editor, zoomId, canNavigateBack, canNavigateForward, onNaviga
       <IconButton label="Go back" aria-keyshortcuts="Meta+[ Control+[" title="Back (⌘[ / Ctrl+[)" disabled={!canNavigateBack} onClick={onNavigateBack}><ArrowLeft size={16} /></IconButton>
       <IconButton label="Go forward" aria-keyshortcuts="Meta+] Control+]" title="Forward (⌘] / Ctrl+])" disabled={!canNavigateForward} onClick={onNavigateForward}><ArrowRight size={16} /></IconButton>
     </div>
+    <span className="toolbar-divider" aria-hidden="true" />
     <Breadcrumbs editor={editor} zoomId={zoomId} />
     {paneActions}
   </div>

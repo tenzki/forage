@@ -40,6 +40,18 @@ describe('activity sidebar', () => {
     expect(screen.getByRole('button', { name: 'Clear activity' })).toBeTruthy()
   })
 
+  it('keeps the time apart from a long bullet title and marks only running versions', () => {
+    const title = 'A bullet title that is far too long for one activity row'
+    const view = render(<ActivitySidebar calls={[researchRun]} onClear={() => undefined} describeNode={() => ({ title, bulletCount: 1 })} />)
+
+    expect(screen.getByText(`On “${title}”`).className).toBe('activity-call-row-target')
+    expect(screen.getByText(/^\s*·\s+\d{2}:\d{2}$/).className).toBe('activity-call-row-time')
+    expect(screen.getByText(/1 iteration/).className).toBe('activity-version')
+
+    view.rerender(<ActivitySidebar calls={[{ ...researchRun, status: 'running' }]} onClear={() => undefined} describeNode={() => ({ title, bulletCount: 1 })} />)
+    expect(screen.getByText(/1 iteration/).className).toBe('activity-version is-running')
+  })
+
   it('shows an empty state when no activity has occurred', () => {
     render(<ActivitySidebar calls={[]} onClear={() => undefined} />)
 

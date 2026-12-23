@@ -3,7 +3,7 @@ import { useSettingsStore } from './store/settingsStore'
 import type { DevicePreferences } from './store/settingsMigration'
 
 export const outlineFonts = {
-  default: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  default: 'var(--font-sans)',
   system: 'system-ui, sans-serif',
   serif: 'Georgia, "Times New Roman", serif',
   mono: 'var(--font-mono)',

@@ -8,7 +8,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   PanelRightClose,
-  PanelRightOpen,  ArrowLeft,
+  PanelRightOpen,
+  ArrowLeft,
   ArrowUp,
   Ban,
   BookOpen,
@@ -93,6 +94,11 @@ function CallStatusPill({ status }: { status: ActivityStatus }) {
   )
 }
 
+/** Violet marks work in progress; finished calls stay muted. */
+function versionClass(status: ActivityStatus): string {
+  return status === 'running' ? 'activity-version is-running' : 'activity-version'
+}
+
 function versionSummary(group: SkillCallGroup): string | null {
   if (group.kind !== 'skill') return null
   const count = group.iterations.length
@@ -129,11 +135,12 @@ function CallRow({ group, context, onOpen, onPlaceResult }: {
             {group.title}
           </strong>
           <span className="activity-call-row-context">
-            {context ? `On “${context}”  ·  ` : ''}{clockTime(group.timestamp)}
+            {context && <span className="activity-call-row-target">{`On “${context}”`}</span>}
+            <span className="activity-call-row-time">{context ? '  ·  ' : ''}{clockTime(group.timestamp)}</span>
           </span>
           <span className="activity-call-row-meta">
             <CallStatusPill status={group.status} />
-            {summary && <span className="activity-version">{summary}</span>}
+            {summary && <span className={versionClass(group.status)}>{summary}</span>}
           </span>
         </span>
         <ChevronRight className="activity-call-row-chevron" aria-hidden="true" />
@@ -427,8 +434,8 @@ function CallDetail({ group, position, total, describeNode, onBack, onOpenNode, 
           <h3>{group.title}</h3>
           <span className="activity-call-row-meta">
             <CallStatusPill status={group.status} />
-            {summary && <span className="activity-version">{summary}</span>}
-            {group.latest.durationMs !== undefined && <span className="activity-version is-muted">{durationLabel(group.latest.durationMs)}</span>}
+            {summary && <span className={versionClass(group.status)}>{summary}</span>}
+            {group.latest.durationMs !== undefined && <span className="activity-version">{durationLabel(group.latest.durationMs)}</span>}
           </span>
         </div>
       </div>
@@ -585,12 +592,11 @@ export function ActivitySidebar({
               <h2>Activity</h2>
               <p>{activitySummary(groups)}</p>
             </div>
-            <button type="button" className="activity-clear" aria-label="Clear activity" onClick={onClear} disabled={!calls.length}>
-              <Eraser aria-hidden="true" /> Clear
-            </button>
           </div>
-          <div className="activity-sidebar-toolbar">
-            <span><CircleDot aria-hidden="true" /> Observable events</span>
+          <div className="activity-clear-row">
+            <button type="button" className="activity-clear" onClick={onClear} disabled={!calls.length}>
+              <Eraser aria-hidden="true" /> Clear activity
+            </button>
           </div>
           <div className="activity-list" aria-live="polite">
             {!groups.length && (

@@ -178,9 +178,10 @@ export function OutlinerSidebar({
   const zoomPath = zoomEntry ? [zoomEntry.id, ...zoomEntry.ancestorIds] : []
   const inboxId = editor ? findSystemNode(editor.state.doc, 'inbox')?.id : undefined
   const dailyNotesId = editor ? findSystemNode(editor.state.doc, 'daily-notes')?.id : undefined
-  const homeActive = activeView === 'outliner' && zoomId === null
   const inboxActive = activeView === 'outliner' && Boolean(inboxId && zoomPath.includes(inboxId))
   const dailyNotesActive = activeView === 'outliner' && Boolean(dailyNotesId && zoomPath.includes(dailyNotesId))
+  // Every page outside Inbox and Daily Notes lives under Home.
+  const homeActive = activeView === 'outliner' && !inboxActive && !dailyNotesActive
 
   function add(shortcut: OutlineShortcut) {
     if (shortcuts.some((item) => shortcutKey(item) === shortcutKey(shortcut))) return
@@ -299,9 +300,11 @@ export function OutlinerSidebar({
 
   return (
     <aside ref={sidebarRef} className={`outline-sidebar${collapsed ? ' is-collapsed' : ''}${dragOver ? ' is-drop-target' : ''}`} aria-label="Outline sidebar">
-      <button aria-keyshortcuts="Meta+\ Control+\" className="sidebar-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title="Toggle navigation (⌘\ / Ctrl+\)" onClick={onToggle}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
-      <div className="sidebar-brand">
-        {collapsed ? <ForageMark className="sidebar-brand-mark" /> : <ForageLockup />}
+      <div className="sidebar-header">
+        <div className="sidebar-brand">
+          {collapsed ? <ForageMark className="sidebar-brand-mark" /> : <ForageLockup />}
+        </div>
+        <button aria-keyshortcuts="Meta+\ Control+\" className="sidebar-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title="Toggle navigation (⌘\ / Ctrl+\)" onClick={onToggle}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
       </div>
       <button
         className="sidebar-search"
@@ -394,6 +397,9 @@ export function OutlinerSidebar({
                     </span>
                     <span>{shortcut.type === 'tag' ? shortcut.target : label}</span>
                   </button>
+                  <button className="sidebar-shortcut-remove" aria-label={`Remove ${label} shortcut`} onClick={() => remove(shortcut)}>
+                    <X size={13} aria-hidden="true" />
+                  </button>
                   <button
                     className="sidebar-shortcut-drag"
                     aria-label={`Reorder ${label}`}
@@ -401,9 +407,6 @@ export function OutlinerSidebar({
                     onPointerDown={(event) => startShortcutDrag(event, index, label)}
                   >
                     <GripVertical size={14} aria-hidden="true" />
-                  </button>
-                  <button className="sidebar-shortcut-remove" aria-label={`Remove ${label} shortcut`} onClick={() => remove(shortcut)}>
-                    <X size={13} aria-hidden="true" />
                   </button>
                 </li>
               )
