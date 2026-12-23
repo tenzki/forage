@@ -7,7 +7,7 @@
 // derived from the run list rather than stored, so it also holds for history
 // rebuilt after a restart.
 
-import type { ActivityCall, ActivityEntry, ActivityStatus } from '../components/Agent/ActivitySidebar'
+import type { ActivityCall, ActivityEntry, ActivityStatus } from './activity'
 
 export interface SkillIteration {
   call: ActivityCall

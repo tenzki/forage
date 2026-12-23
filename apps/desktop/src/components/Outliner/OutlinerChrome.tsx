@@ -29,19 +29,13 @@ import {
   getOutlinerUiState,
   navigateBack,
   navigateForward,
-  OUTLINER_DAILY_DATE_EVENT,
-  OUTLINER_NODE_MENU_EVENT,
-  OUTLINER_OPEN_SEARCH_EVENT,
   setSearchQuery,
   setZoom,
   type NodeMenuRequest,
-  type DailyDateRequest,
-  type SearchRequest,
 } from '../../editor/outlinerUi'
 import { openOrCreateDailyNote } from '../../editor/dailyNotes'
 import { newNodeId } from '../../types/tree'
-import { OUTLINE_INTERNAL_LINK_EVENT } from '../../editor/internalLinks'
-import { OUTLINE_TAG_EVENT } from '../../editor/tags'
+import { outlineEvents } from '../../editor/outlineEvents'
 import type { OutlineShortcut, TrashEntry } from '../../types/tree'
 import { NodeActions } from './NodeActions'
 import { SearchInput } from '../ui/SearchInput'
@@ -429,12 +423,9 @@ function OutlineSearch({
 function useNodeMenu(editor: Editor | null, active: boolean) {
   const [request, setRequest] = useState<NodeMenuRequest | null>(null)
   useEffect(() => {
-    const open = (event: Event) => {
-      const detail = (event as CustomEvent<NodeMenuRequest>).detail
+    return outlineEvents.on('nodeMenu', (detail) => {
       if (editor && ownsPaneEvent(editor, detail, active)) setRequest(detail)
-    }
-    window.addEventListener(OUTLINER_NODE_MENU_EVENT, open)
-    return () => window.removeEventListener(OUTLINER_NODE_MENU_EVENT, open)
+    })
   }, [editor, active])
   return [request, setRequest] as const
 }
@@ -570,7 +561,7 @@ export function OutlinerChrome({
     if (!editor || !globalTarget || !('__TAURI_INTERNALS__' in window)) return
     let disposed = false
     let unlisten: (() => void) | undefined
-    void import('@tauri-apps/api/event')
+    void import('../../native/events')
       .then(({ listen }) => listen('forage-move-current-bullet', openMoveForCurrentBullet))
       .then((stopListening) => {
         if (disposed) stopListening()
@@ -583,21 +574,17 @@ export function OutlinerChrome({
   }, [editor, globalTarget, openMoveForCurrentBullet])
 
   useEffect(() => {
-    const openSavedSearch = (event: Event) => {
+    return outlineEvents.on('openSearch', (detail) => {
       if (!editor) return
-      const detail = (event as CustomEvent<SearchRequest>).detail
       if (!ownsPaneEvent(editor, detail, globalTarget)) return
       const { query } = detail
       openSearch(query)
-    }
-    window.addEventListener(OUTLINER_OPEN_SEARCH_EVENT, openSavedSearch)
-    return () => window.removeEventListener(OUTLINER_OPEN_SEARCH_EVENT, openSavedSearch)
+    })
   }, [editor, globalTarget])
 
   useEffect(() => {
-    const openDailyDate = (event: Event) => {
+    return outlineEvents.on('dailyDate', (detail) => {
       if (!editor) return
-      const detail = (event as CustomEvent<DailyDateRequest>).detail
       if (!ownsPaneEvent(editor, detail, active)) return
       const { date } = detail
       openOrCreateDailyNote(editor, {
@@ -605,32 +592,23 @@ export function OutlinerChrome({
         nextId: newNodeId,
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
       })
-    }
-    window.addEventListener(OUTLINER_DAILY_DATE_EVENT, openDailyDate)
-    return () => window.removeEventListener(OUTLINER_DAILY_DATE_EVENT, openDailyDate)
+    })
   }, [editor, active])
 
   useEffect(() => {
-    const openTag = (event: Event) => {
-      const detail = (event as CustomEvent<{ tag?: string; sourcePaneId?: string }>).detail
+    return outlineEvents.on('tag', (detail) => {
       if (!editor || !ownsPaneEvent(editor, detail, active)) return
-      const tag = detail?.tag
-      if (tag) openSearch(`#${tag}`)
-    }
-    window.addEventListener(OUTLINE_TAG_EVENT, openTag)
-    return () => window.removeEventListener(OUTLINE_TAG_EVENT, openTag)
+      if (detail.tag) openSearch(`#${detail.tag}`)
+    })
   }, [editor, active])
 
   useEffect(() => {
-    const openInternalLink = (event: Event) => {
+    return outlineEvents.on('internalLink', ({ targetId }) => {
       if (!editor || editorPaneId(editor)) return
-      const targetId = (event as CustomEvent<{ targetId?: string }>).detail?.targetId
       if (!targetId || !collectBullets(editor.state.doc).some((entry) => entry.id === targetId)) return
       setZoom(editor, targetId)
       selectBullet(editor, targetId)
-    }
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, openInternalLink)
-    return () => window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, openInternalLink)
+    })
   }, [editor])
 
   if (!editor) return null

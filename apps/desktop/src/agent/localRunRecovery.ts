@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import { isLocalAnswerResult, type RunInput } from '@forage/agent-runtime'
+import { isLocalAnswerResult, type RunInput } from '@forage/agent-contracts'
 import type { ActivityReporter } from './activity'
 import { fromRuntimeEvent, runActivityLabel } from './activityCalls'
 import { documentEditor } from '../editor/documentAccess'

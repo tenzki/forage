@@ -7,7 +7,7 @@ import {
   type RunInput,
   type McpRunConnection,
   type StructuredResultNode,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import type { CodexAuthConfig } from './client'
 import { generateWithPi, type PiGenerateOptions, type PiOutlineNode, type PiSourceReference } from './piGeneration'
 import type { LocalRuntimeRunner } from './localExecutor'

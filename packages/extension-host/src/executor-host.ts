@@ -8,7 +8,7 @@ import {
   type ExtensionSkillAdmittedPlan,
   type ExtensionSkillContextSnapshot,
   type LocalExtensionExecutorSnapshot,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import type { ExtensionProgress, ExtensionSkillResult } from '@forage/extension-api'
 import { acquireManagedRevisionLeases, type ManagedRevisionLease } from './leases'
 import {

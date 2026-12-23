@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { ActivitySidebar, type ActivityCall } from './ActivitySidebar'
+import { ActivitySidebar } from './ActivitySidebar'
+import type { ActivityCall } from '../../agent/activity'
 import { SERVER_CALL_MESSAGES, serverCallErrorMessage } from '../../agent/serverCallErrors'
+import { NativeCommandError } from '../../native/invoke'
 
 const researchRun: ActivityCall = {
   id: 'skill-1',
@@ -164,7 +166,7 @@ describe('activity sidebar', () => {
     const refused: ActivityCall = {
       id: 'skill-2', kind: 'skill', label: 'Run /research tauri', nodeId: 'bullet-1', note: 'And the scopes?',
       thread: { callId: 'run_first', turn: 2 }, status: 'error', timestamp: 10, events: [],
-      detail: serverCallErrorMessage(new Error('call_busy: busy'), true),
+      detail: serverCallErrorMessage(new NativeCommandError('server_rejected', 'call_busy: busy', 'call_busy'), true),
     }
     render(<ActivitySidebar calls={[first, refused]} onClear={() => undefined} canSteer={() => true} onSteer={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Open /research tauri' }))

@@ -1,37 +1,29 @@
 import {
   AgentRuntimeError,
-  runAgent,
   type ActivityEvent,
   type LocalRunResult,
-  type ModelAdapter,
   type RuntimeTool,
   type McpRunConnection,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { mcpSecretValues, openMcpTools } from '@forage/mcp-host'
-import { CONVERSATION_UNAVAILABLE } from '@forage/pi-runtime'
-import type { AgentRunRecord, CallTurnEntries } from './agentStore.js'
-import { AgentStoreError } from './agentStore.js'
+import type { AgentRunRecord, AgentStore, CallTurnEntries, CaptureClassificationJob } from './agentStore.js'
+import { AgentStoreError, CredentialServiceError, DomainError, toDomainError } from './errors.js'
 import type { ServerCredentialService, ResolvedModelCredential } from './credentialService.js'
-import { CredentialServiceError } from './credentialService.js'
 import { ProviderError } from './transcript.js'
-import type { ServerRepository } from './repository.js'
-import type { AgentEngine } from './config.js'
+import type { OutlineSyncStore } from './repository.js'
 import { createServerPiModel, runServerPiTurn, type ServerPiModel } from './piExecutor.js'
 import { openCallConversation, settledTurnEntries } from './callConversations.js'
 
 export interface ServerAgentRunnerOptions {
-  repository: ServerRepository
+  /** The agent store and the outline writer that settles a run's result. */
+  repository: { agentStore: AgentStore } & Pick<OutlineSyncStore, 'commitAgentResult'>
   credentials: ServerCredentialService
   tools: RuntimeTool[] | ((run: AgentRunRecord, credential: ResolvedModelCredential) => RuntimeTool[])
   workerId: string
   leaseMs: number
   maxBackoffMs?: number
-  /** The agent loop that executes runs: the shared Pi turn, or `legacy` as the rollback path. Defaults to `pi`. */
-  engine?: AgentEngine
-  /** The Pi engine's model; defaults to the credential's provider and the run's model. */
+  /** The model the Pi turn runs on; defaults to the credential's provider and the run's model. */
   piModelFactory?: (credential: ResolvedModelCredential, run: AgentRunRecord) => Promise<ServerPiModel>
-  /** The legacy engine's model adapter. */
-  modelFactory?: (credential: ResolvedModelCredential, run: AgentRunRecord) => ModelAdapter
   mcpConnections?: McpRunConnection[]
 }
 
@@ -58,7 +50,6 @@ export class ServerAgentRunner {
       if (run.input.computeProfile && credential.provider !== run.input.computeProfile.provider) throw new CredentialServiceError('authentication_required', 'Admitted provider credential does not match the compute snapshot.')
       const tools = typeof this.options.tools === 'function' ? this.options.tools(run, credential) : this.options.tools
       if (run.input.mcpSnapshot?.length) {
-        if (this.options.engine === 'legacy') throw new AgentRuntimeError('mcp_unavailable', 'MCP tools require the Pi agent engine.')
         const connections = run.input.mcpSnapshot.map((connection) => {
           const current = this.options.mcpConnections?.find((candidate) => candidate.connection.id === connection.id)
           if (!current) throw new AgentRuntimeError('mcp_unavailable', 'An admitted MCP connection is no longer available.')
@@ -68,7 +59,7 @@ export class ServerAgentRunner {
       } else if (run.input.effectiveToolIds.some((id) => id.startsWith('mcp_'))) {
         throw new AgentRuntimeError('mcp_unavailable', 'MCP inventory was not captured for this run. Start a new run.')
       }
-      const { result, turn } = await this.runEngine(run, credential, [...tools, ...(mcp?.tools ?? [])], controller.signal)
+      const { result, turn } = await this.runTurn(run, credential, [...tools, ...(mcp?.tools ?? [])], controller.signal)
       await renew()
       if (leaseLost || controller.signal.aborted) throw controller.signal.reason ?? new Error('lease_lost')
       await this.options.repository.commitAgentResult(run.id, this.options.workerId, result, turn)
@@ -81,6 +72,12 @@ export class ServerAgentRunner {
         return
       }
       const classified = classifyRunFailure(error)
+      // The lease moved while committing: the run now belongs to another worker, which settles it.
+      if (classified.code === 'lease_lost') return
+      if (classified.code === 'run_cancelled') {
+        try { await this.options.repository.agentStore.finishCancelled(run.id, this.options.workerId) } catch { /* lease may have moved */ }
+        return
+      }
       const backoff = Math.min(this.options.maxBackoffMs ?? 300_000, 1_000 * (2 ** Math.max(0, run.attemptCount - 1)))
       try {
         await this.options.repository.agentStore.appendActivity(run.id, {
@@ -96,16 +93,10 @@ export class ServerAgentRunner {
     } finally { clearInterval(interval); await mcp?.close() }
   }
 
-  private async runEngine(
+  private async runTurn(
     run: AgentRunRecord, credential: ResolvedModelCredential, tools: RuntimeTool[], signal: AbortSignal,
   ): Promise<{ result: LocalRunResult; turn?: CallTurnEntries }> {
     const onActivity = async (event: ActivityEvent) => { await this.options.repository.agentStore.appendActivity(run.id, event) }
-    if (this.options.engine === 'legacy') {
-      // The previous engine keeps no transcripts, so it never runs a reply without its history.
-      if ((run.input.thread?.turn ?? 1) > 1) throw new AgentRuntimeError('conversation_unavailable', CONVERSATION_UNAVAILABLE)
-      if (!this.options.modelFactory) throw new Error('The legacy agent engine requires a model factory.')
-      return { result: await runAgent(run.input, { model: this.options.modelFactory(credential, run), tools, onActivity }, { signal }) }
-    }
     const model = this.options.piModelFactory
       ? await this.options.piModelFactory(credential, run)
       : await createServerPiModel(credential, run.input.agent.modelId)
@@ -133,6 +124,16 @@ export function classifyRunFailure(error: unknown): { code: string; retryable: b
     if (error.code === 'conversation_unavailable') return { code: 'conversation_unavailable', retryable: false, detail: safeFailureDetail(error) }
     return { code: 'invalid_output', retryable: false, detail: safeFailureDetail(error) }
   }
+  // Losing the lease or a pending cancellation is an ownership outcome, never a dependency failure to retry.
+  if (error instanceof DomainError || error instanceof AgentStoreError) {
+    const code = toDomainError(error)!.code
+    if (code === 'lease_lost' || code === 'run_cancelled') return { code, retryable: false, detail: safeFailureDetail(error) }
+    return { code: 'dependency_unavailable', retryable: true, detail: safeFailureDetail(error) }
+  }
+  const condition = toDomainError(error)
+  if (condition && (condition.code === 'deadlock_detected' || condition.code === 'serialization_failure')) {
+    return { code: condition.code, retryable: true, detail: 'The database asked for the transaction to be retried.' }
+  }
   return { code: 'dependency_unavailable', retryable: true, detail: safeFailureDetail(error) }
 }
 
@@ -147,13 +148,16 @@ function safeFailureDetail(error: unknown): string {
 function isAbortError(error: unknown): boolean { return error instanceof Error && error.name === 'AbortError' }
 
 export interface ServerAgentWorkerOptions {
-  store: ServerRepository['agentStore']
+  store: Pick<AgentStore, 'claimNext' | 'claimNextClassification'>
   runner: ServerAgentRunner
+  /** Runs claimed capture classification jobs; without one, the worker leaves them queued. */
+  classifier?: { execute(job: CaptureClassificationJob): Promise<void> }
   workerId: string
   concurrency: number
   pollMs: number
   leaseMs: number
   onError?: (error: unknown, run: AgentRunRecord) => void
+  onClassificationError?: (error: unknown, job: CaptureClassificationJob) => void
 }
 
 export class ServerAgentWorker {
@@ -179,6 +183,20 @@ export class ServerAgentWorker {
 
   async tick(): Promise<number> {
     let claimed = 0
+    const { classifier } = this.options
+    while (classifier && !this.stopping && this.active.size < Math.max(1, this.options.concurrency)) {
+      const job = await this.options.store.claimNextClassification(this.options.workerId, new Date(), this.options.leaseMs)
+      if (!job) break
+      claimed += 1
+      let classification!: Promise<void>
+      classification = classifier.execute(job)
+        .catch((error: unknown) => {
+          if (this.options.onClassificationError) this.options.onClassificationError(error, job)
+          else console.error(`Capture classification ${job.id} did not settle:`, error)
+        })
+        .finally(() => this.active.delete(classification))
+      this.active.add(classification)
+    }
     while (!this.stopping && this.active.size < Math.max(1, this.options.concurrency)) {
       const run = await this.options.store.claimNext(this.options.workerId, new Date(), this.options.leaseMs)
       if (!run) break
@@ -193,6 +211,11 @@ export class ServerAgentWorker {
       this.active.add(execution)
     }
     return claimed
+  }
+
+  /** Resolves once everything this worker has claimed so far has settled. */
+  async idle(): Promise<void> {
+    await Promise.allSettled([...this.active])
   }
 
   private async loop(): Promise<void> {

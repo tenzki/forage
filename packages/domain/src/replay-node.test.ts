@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import fixture from '../fixtures/replay-v1.json'
-import { createOutlineSchema } from '../../document/src'
+import { createOutlineSchema } from '@forage/document'
 import { parseEventEnvelope, replayOutlineEvents, type OutlineState } from './index'
 
 describe('Node.js shared replay fixture', () => {

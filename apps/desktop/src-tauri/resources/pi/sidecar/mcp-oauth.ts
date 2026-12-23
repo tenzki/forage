@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { z } from 'zod'
-import { mcpOAuthConnectionIdSchema, mcpOAuthCredentialSchema, mcpServerConfigSchema, MCP_OAUTH_TIMEOUT_MS } from '@forage/agent-runtime'
+import { mcpOAuthConnectionIdSchema, mcpOAuthCredentialSchema, mcpServerConfigSchema, MCP_OAUTH_TIMEOUT_MS } from '@forage/agent-contracts'
 import { authorizeMcp, refreshMcpCredential, revokeMcpCredential, McpOAuthError } from '@forage/mcp-host/oauth'
 import { mcpChildEnvironment } from '@forage/mcp-host'
 

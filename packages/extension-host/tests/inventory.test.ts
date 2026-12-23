@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionConfiguration } from '@forage/agent-runtime'
+import type { ExtensionConfiguration } from '@forage/agent-contracts'
 import { inventoryExtensions } from '../src/inventory'
 
 const temporaryDirectories: string[] = []

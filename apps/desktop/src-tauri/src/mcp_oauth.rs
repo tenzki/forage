@@ -1,5 +1,7 @@
 use crate::{
     commands::NativeState,
+    errors::{CommandError, ErrorCode},
+    locks::lock,
     persistence::{EventStore, StoreError},
 };
 use serde::{Deserialize, Serialize};
@@ -36,12 +38,49 @@ struct Job {
     authorization_url: Option<String>,
 }
 
+/// Why the OAuth broker refused. `Display` is the text shown to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum McpOAuthError {
+    /// An identity, URL, credential or configuration failed validation.
+    #[error("{0}")]
+    Invalid(&'static str),
+    /// Another operation for this connection is still pending.
+    #[error("{0}")]
+    Busy(&'static str),
+    /// The lease is unknown, expired, or not yet at the required step.
+    #[error("{0}")]
+    Inactive(&'static str),
+    /// Stored credentials moved on since the lease was issued.
+    #[error("{0}")]
+    Changed(&'static str),
+    /// Only an explicit sign-in by the user can continue.
+    #[error("{0}")]
+    SignInRequired(&'static str),
+    /// The credential record could not be read or encoded.
+    #[error("{0}")]
+    Storage(&'static str),
+}
+
+impl From<McpOAuthError> for CommandError {
+    fn from(error: McpOAuthError) -> Self {
+        let code = match error {
+            McpOAuthError::Invalid(_) => ErrorCode::InvalidArgument,
+            McpOAuthError::Busy(_) => ErrorCode::Busy,
+            McpOAuthError::Inactive(_) => ErrorCode::ResourceUnavailable,
+            McpOAuthError::Changed(_) => ErrorCode::Conflict,
+            McpOAuthError::SignInRequired(_) => ErrorCode::SignInRequired,
+            McpOAuthError::Storage(_) => ErrorCode::StorageFailed,
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
 #[derive(Default)]
 pub struct McpOAuthState {
     jobs: Mutex<HashMap<String, Job>>,
 }
 
-fn reference(id: &str) -> Result<String, String> {
+fn reference(id: &str) -> Result<String, McpOAuthError> {
     if id.is_empty()
         || id.len() > 80
         || !id.as_bytes()[0].is_ascii_alphanumeric()
@@ -49,19 +88,19 @@ fn reference(id: &str) -> Result<String, String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
     {
-        return Err("Invalid MCP connection identity.".into());
+        return Err(McpOAuthError::Invalid("Invalid MCP connection identity."));
     }
     Ok(format!("forage-mcp/{id}/oauth"))
 }
 
-fn read(store: &EventStore, key: &str) -> Result<(Record, Option<String>), String> {
+fn read(store: &EventStore, key: &str) -> Result<(Record, Option<String>), McpOAuthError> {
     match store.load_credential(key) {
         Ok(value) => Ok((
-            serde_json::from_str(&value).map_err(|_| "Invalid OAuth credential record.")?,
+            serde_json::from_str(&value).map_err(|_| McpOAuthError::Storage("Invalid OAuth credential record."))?,
             Some(value),
         )),
         Err(StoreError::CredentialMissing) => Ok((Record::default(), None)),
-        Err(_) => Err("Could not read OAuth credentials.".into()),
+        Err(_) => Err(McpOAuthError::Storage("Could not read OAuth credentials.")),
     }
 }
 
@@ -71,16 +110,16 @@ fn write(
     previous: Option<&str>,
     record: &Record,
     configuration: Option<(&str, Option<&str>)>,
-) -> Result<(), String> {
-    let value = serde_json::to_string(record).map_err(|_| "Invalid OAuth credential record.")?;
+) -> Result<(), McpOAuthError> {
+    let value = serde_json::to_string(record).map_err(|_| McpOAuthError::Storage("Invalid OAuth credential record."))?;
     match store.compare_exchange_mcp_credentials(key, previous, &value, configuration) {
         Ok(true) => Ok(()),
-        _ => Err("OAuth credentials changed. Retry explicitly.".into()),
+        _ => Err(McpOAuthError::Changed("OAuth credentials changed. Retry explicitly.")),
     }
 }
 
-fn destination(value: &str, local: bool) -> Result<url::Url, String> {
-    let url = url::Url::parse(value).map_err(|_| "Invalid OAuth URL.")?;
+fn destination(value: &str, local: bool) -> Result<url::Url, McpOAuthError> {
+    let url = url::Url::parse(value).map_err(|_| McpOAuthError::Invalid("Invalid OAuth URL."))?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if value.len() > 8000
         || !url.username().is_empty()
@@ -88,7 +127,7 @@ fn destination(value: &str, local: bool) -> Result<url::Url, String> {
         || url.fragment().is_some()
         || !(url.scheme() == "https" || (local && loopback && url.scheme() == "http"))
     {
-        return Err("OAuth URL is not allowed.".into());
+        return Err(McpOAuthError::Invalid("OAuth URL is not allowed."));
     }
     Ok(url)
 }
@@ -100,16 +139,16 @@ impl McpOAuthState {
         id: &str,
         resource: &str,
         interactive: bool,
-    ) -> Result<Lease, String> {
+    ) -> Result<Lease, McpOAuthError> {
         let key = reference(id)?;
         destination(resource, true)?;
-        let mut jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+        let mut jobs = lock(&self.jobs);
         if jobs.get(id).is_some_and(|job| job.expires > Instant::now()) {
-            return Err("OAuth operation is already pending.".into());
+            return Err(McpOAuthError::Busy("OAuth operation is already pending."));
         }
         let (mut record, previous) = read(store, &key)?;
         if !interactive && record.refresh_pending {
-            return Err("MCP: Authorization service is unavailable. Retry explicitly.".into());
+            return Err(McpOAuthError::SignInRequired("MCP: Authorization service is unavailable. Retry explicitly."));
         }
         if !interactive
             && record
@@ -119,7 +158,7 @@ impl McpOAuthState {
                 .and_then(Value::as_str)
                 != Some(resource)
         {
-            return Err("MCP: Sign in again to use this server.".into());
+            return Err(McpOAuthError::SignInRequired("MCP: Sign in again to use this server."));
         }
         record.generation += 1;
         write(store, &key, previous.as_deref(), &record, None)?;
@@ -145,20 +184,20 @@ impl McpOAuthState {
         store: &EventStore,
         id: &str,
         lease: &Lease,
-    ) -> Result<Option<Value>, String> {
-        let jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+    ) -> Result<Option<Value>, McpOAuthError> {
+        let jobs = lock(&self.jobs);
         let job = jobs
             .get(id)
             .filter(|job| job.lease == *lease && job.expires > Instant::now())
-            .ok_or("OAuth operation is no longer active.")?;
+            .ok_or(McpOAuthError::Inactive("OAuth operation is no longer active."))?;
         let (record, _) = read(store, &reference(id)?)?;
         if record.generation != lease.generation || record.version != lease.version {
-            return Err("OAuth credentials changed.".into());
+            return Err(McpOAuthError::Changed("OAuth credentials changed."));
         }
         if record.credential.as_ref().is_some_and(|value| {
             value.get("resource").and_then(Value::as_str) != Some(&job.resource)
         }) {
-            return Err("OAuth resource changed.".into());
+            return Err(McpOAuthError::Changed("OAuth resource changed."));
         }
         Ok(record.credential)
     }
@@ -170,33 +209,33 @@ impl McpOAuthState {
         lease: &Lease,
         credential: Value,
         configuration: Option<String>,
-    ) -> Result<(), String> {
-        let mut jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+    ) -> Result<(), McpOAuthError> {
+        let mut jobs = lock(&self.jobs);
         let job = jobs
             .get(id)
             .filter(|job| job.lease == *lease && job.expires > Instant::now())
-            .ok_or("OAuth operation is no longer active.")?;
+            .ok_or(McpOAuthError::Inactive("OAuth operation is no longer active."))?;
         let encoded =
-            serde_json::to_string(&credential).map_err(|_| "Invalid OAuth credentials.")?;
+            serde_json::to_string(&credential).map_err(|_| McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let tokens = credential
             .get("tokens")
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let resource = credential
             .get("resource")
             .and_then(Value::as_str)
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let issuer = credential
             .get("issuer")
             .and_then(Value::as_str)
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let information = credential
             .get("clientInformation")
             .and_then(Value::as_object)
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let discovery = credential
             .get("discovery")
             .and_then(Value::as_object)
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         let discovered_issuer = discovery
             .get("authorizationServerMetadata")
             .and_then(|value| value.get("issuer"))
@@ -209,7 +248,7 @@ impl McpOAuthState {
         let token = tokens
             .get("access_token")
             .and_then(Value::as_str)
-            .ok_or("Invalid OAuth credentials.")?;
+            .ok_or(McpOAuthError::Invalid("Invalid OAuth credentials."))?;
         if encoded.len() > 100_000
             || resource != job.resource
             || token.is_empty()
@@ -232,7 +271,7 @@ impl McpOAuthState {
                 .and_then(Value::as_str)
                 .is_none_or(|value| !value.eq_ignore_ascii_case("bearer"))
         {
-            return Err("Invalid OAuth credentials.".into());
+            return Err(McpOAuthError::Invalid("Invalid OAuth credentials."));
         }
         let local = matches!(
             url::Url::parse(resource)
@@ -244,7 +283,7 @@ impl McpOAuthState {
         destination(issuer, local)?;
         if let Some(config) = &configuration {
             let value: Value =
-                serde_json::from_str(config).map_err(|_| "Invalid MCP configuration.")?;
+                serde_json::from_str(config).map_err(|_| McpOAuthError::Invalid("Invalid MCP configuration."))?;
             if config.len() > 100_000
                 || value.get("url").and_then(Value::as_str) != Some(resource)
                 || value
@@ -252,13 +291,13 @@ impl McpOAuthState {
                     .and_then(Value::as_str)
                     != Some("oauth")
             {
-                return Err("Invalid MCP configuration.".into());
+                return Err(McpOAuthError::Invalid("Invalid MCP configuration."));
             }
         }
         let key = reference(id)?;
         let (mut record, previous) = read(store, &key)?;
         if record.generation != lease.generation || record.version != lease.version {
-            return Err("OAuth credentials changed.".into());
+            return Err(McpOAuthError::Changed("OAuth credentials changed."));
         }
         if configuration.is_none()
             && record
@@ -266,7 +305,7 @@ impl McpOAuthState {
                 .as_ref()
                 .is_none_or(|value| value.get("issuer").and_then(Value::as_str) != Some(issuer))
         {
-            return Err("OAuth issuer changed.".into());
+            return Err(McpOAuthError::Changed("OAuth issuer changed."));
         }
         record.version += 1;
         record.credential = Some(credential);
@@ -285,35 +324,35 @@ impl McpOAuthState {
         Ok(())
     }
 
-    pub fn release(&self, id: &str, lease: &Lease) -> Result<(), String> {
+    pub fn release(&self, id: &str, lease: &Lease) -> Result<(), McpOAuthError> {
         reference(id)?;
-        let mut jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+        let mut jobs = lock(&self.jobs);
         if jobs.get(id).is_some_and(|job| job.lease == *lease) {
             jobs.remove(id);
         }
         Ok(())
     }
 
-    pub fn refresh_start(&self, store: &EventStore, id: &str, lease: &Lease) -> Result<(), String> {
-        let jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+    pub fn refresh_start(&self, store: &EventStore, id: &str, lease: &Lease) -> Result<(), McpOAuthError> {
+        let jobs = lock(&self.jobs);
         jobs.get(id)
             .filter(|job| job.lease == *lease && job.expires > Instant::now())
-            .ok_or("OAuth operation is no longer active.")?;
+            .ok_or(McpOAuthError::Inactive("OAuth operation is no longer active."))?;
         let key = reference(id)?;
         let (mut record, previous) = read(store, &key)?;
         if record.generation != lease.generation
             || record.version != lease.version
             || record.refresh_pending
         {
-            return Err("OAuth credentials changed.".into());
+            return Err(McpOAuthError::Changed("OAuth credentials changed."));
         }
         record.refresh_pending = true;
         write(store, &key, previous.as_deref(), &record, None)
     }
 
-    pub fn invalidate(&self, store: &EventStore, id: &str) -> Result<Option<Value>, String> {
+    pub fn invalidate(&self, store: &EventStore, id: &str) -> Result<Option<Value>, McpOAuthError> {
         let key = reference(id)?;
-        let mut jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+        let mut jobs = lock(&self.jobs);
         jobs.remove(id);
         let (mut record, previous) = read(store, &key)?;
         record.generation += 1;
@@ -335,13 +374,13 @@ impl McpOAuthState {
         id: &str,
         lease: &Lease,
         value: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<String, McpOAuthError> {
         reference(id)?;
-        let mut jobs = self.jobs.lock().map_err(|_| "OAuth broker unavailable.")?;
+        let mut jobs = lock(&self.jobs);
         let job = jobs
             .get_mut(id)
             .filter(|job| job.lease == *lease && job.expires > Instant::now())
-            .ok_or("OAuth operation is no longer active.")?;
+            .ok_or(McpOAuthError::Inactive("OAuth operation is no longer active."))?;
         if let Some(value) = value {
             let local = matches!(
                 url::Url::parse(&job.resource)
@@ -371,77 +410,98 @@ impl McpOAuthState {
                         || value.fragment().is_some()
                 })
             {
-                return Err("Invalid OAuth authorization URL.".into());
+                return Err(McpOAuthError::Invalid("Invalid OAuth authorization URL."));
             }
             if job
                 .authorization_url
                 .as_ref()
                 .is_some_and(|before| before != &value)
             {
-                return Err("OAuth authorization URL already registered.".into());
+                return Err(McpOAuthError::Changed("OAuth authorization URL already registered."));
             }
             job.authorization_url = Some(value);
         }
         job.authorization_url
             .clone()
-            .ok_or("OAuth authorization URL is not ready.".into())
+            .ok_or(McpOAuthError::Inactive("OAuth authorization URL is not ready."))
     }
 }
 
+/// Runs broker work that reads or writes the credential store off the main
+/// thread and the async runtime.
+async fn with_broker<T, F>(app: &tauri::AppHandle, work: F) -> Result<T, CommandError>
+where
+    F: FnOnce(&McpOAuthState, &EventStore) -> Result<T, McpOAuthError> + Send + 'static,
+    T: Send + 'static,
+{
+    crate::commands::blocking_with_app(app, move |app| {
+        use tauri::Manager;
+        work(
+            &app.state::<McpOAuthState>(),
+            &app.state::<NativeState>().event_store,
+        )
+    })
+    .await
+}
+
 #[tauri::command]
-pub fn mcp_oauth_begin(
-    state: tauri::State<'_, NativeState>,
-    broker: tauri::State<'_, McpOAuthState>,
+pub async fn mcp_oauth_begin(
+    app: tauri::AppHandle,
     id: String,
     resource: String,
     interactive: bool,
-) -> Result<Lease, String> {
-    broker.begin(&state.event_store, &id, &resource, interactive)
+) -> Result<Lease, CommandError> {
+    with_broker(&app, move |broker, store| {
+        broker.begin(store, &id, &resource, interactive)
+    })
+    .await
 }
 #[tauri::command]
-pub fn mcp_oauth_load(
-    state: tauri::State<'_, NativeState>,
-    broker: tauri::State<'_, McpOAuthState>,
+pub async fn mcp_oauth_load(
+    app: tauri::AppHandle,
     id: String,
     lease: Lease,
-) -> Result<Option<Value>, String> {
-    broker.load(&state.event_store, &id, &lease)
+) -> Result<Option<Value>, CommandError> {
+    with_broker(&app, move |broker, store| broker.load(store, &id, &lease)).await
 }
 #[tauri::command]
-pub fn mcp_oauth_commit(
-    state: tauri::State<'_, NativeState>,
-    broker: tauri::State<'_, McpOAuthState>,
+pub async fn mcp_oauth_commit(
+    app: tauri::AppHandle,
     id: String,
     lease: Lease,
     credential: Value,
     configuration: Option<String>,
-) -> Result<(), String> {
-    broker.commit(&state.event_store, &id, &lease, credential, configuration)
+) -> Result<(), CommandError> {
+    with_broker(&app, move |broker, store| {
+        broker.commit(store, &id, &lease, credential, configuration)
+    })
+    .await
 }
 #[tauri::command]
 pub fn mcp_oauth_release(
     broker: tauri::State<'_, McpOAuthState>,
     id: String,
     lease: Lease,
-) -> Result<(), String> {
-    broker.release(&id, &lease)
+) -> Result<(), CommandError> {
+    Ok(broker.release(&id, &lease)?)
 }
 #[tauri::command]
-pub fn mcp_oauth_refresh_start(
-    state: tauri::State<'_, NativeState>,
-    broker: tauri::State<'_, McpOAuthState>,
+pub async fn mcp_oauth_refresh_start(
+    app: tauri::AppHandle,
     id: String,
     lease: Lease,
-) -> Result<(), String> {
-    broker.refresh_start(&state.event_store, &id, &lease)
+) -> Result<(), CommandError> {
+    with_broker(&app, move |broker, store| {
+        broker.refresh_start(store, &id, &lease)
+    })
+    .await
 }
 #[tauri::command]
-pub fn mcp_oauth_invalidate(
-    state: tauri::State<'_, NativeState>,
-    broker: tauri::State<'_, McpOAuthState>,
+pub async fn mcp_oauth_invalidate(
+    app: tauri::AppHandle,
     id: String,
-) -> Result<Option<Value>, String> {
-    broker.invalidate(&state.event_store, &id)
+) -> Result<Option<Value>, CommandError> {
+    with_broker(&app, move |broker, store| broker.invalidate(store, &id)).await
 }
 #[tauri::command]
 pub fn mcp_oauth_set_url(
@@ -449,10 +509,9 @@ pub fn mcp_oauth_set_url(
     id: String,
     lease: Lease,
     authorization_url: String,
-) -> Result<(), String> {
-    broker
-        .authorization_url(&id, &lease, Some(authorization_url))
-        .map(|_| ())
+) -> Result<(), CommandError> {
+    broker.authorization_url(&id, &lease, Some(authorization_url))?;
+    Ok(())
 }
 #[tauri::command]
 pub fn mcp_oauth_open_browser(
@@ -460,9 +519,11 @@ pub fn mcp_oauth_open_browser(
     broker: tauri::State<'_, McpOAuthState>,
     id: String,
     lease: Lease,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let url = broker.authorization_url(&id, &lease, None)?;
     app.opener()
         .open_url(url, None::<String>)
-        .map_err(|_| "Could not open the system browser. Copy the sign-in link instead.".into())
+        .map_err(|_| {
+            CommandError::internal("Could not open the system browser. Copy the sign-in link instead.")
+        })
 }

@@ -1,7 +1,8 @@
-import type { PortableAgentConfiguration } from '@forage/agent-runtime'
+import type { PortableAgentConfiguration } from '@forage/agent-contracts'
 import type { AgentDefinition, SkillDefinition } from './definitions'
 import type { CustomHttpToolConfig } from './tools'
 import { normalizeCustomToolReferences } from './runtimeToolReferences'
+import { hasErrorCode } from '../native/invoke'
 
 export interface LocalAgentConfiguration {
   agents: AgentDefinition[]
@@ -16,9 +17,11 @@ export interface ServerConfigurationTransport {
   publishConfiguration(request: unknown): Promise<{ configuration: PortableAgentConfiguration }>
 }
 
+/** Server codes that mean no agent configuration has been published yet. */
+const MISSING_CONFIGURATION_CODES = ['configuration_not_published', 'configuration_unavailable'] as const
+
 export function isMissingServerAgentConfiguration(error: unknown): boolean {
-  const detail = error instanceof Error ? error.message : String(error)
-  return /no server agent configuration has been published|agent configuration.*not published|not published/i.test(detail)
+  return MISSING_CONFIGURATION_CODES.some((code) => hasErrorCode(error, code))
 }
 
 export function buildServerAgentConfiguration(
@@ -42,43 +45,4 @@ export function buildServerAgentConfiguration(
     customTools,
     globallyEnabledToolIds: normalizeToolIds(settings.enabledToolIds),
   }
-}
-
-export async function ensureServerAgentConfiguration(
-  transport: ServerConfigurationTransport,
-  settings: LocalAgentConfiguration,
-): Promise<{ configuration: PortableAgentConfiguration }> {
-  try {
-    return await transport.configuration()
-  } catch (error) {
-    if (!isMissingServerAgentConfiguration(error)) throw error
-  }
-
-  try {
-    return await transport.publishConfiguration({
-      baseRevision: 0,
-      configuration: buildServerAgentConfiguration(settings, 1),
-    })
-  } catch (error) {
-    if (!/agent configuration revision conflict/i.test(error instanceof Error ? error.message : String(error))) throw error
-    return transport.configuration()
-  }
-}
-
-export async function synchronizeServerAgentConfiguration(
-  transport: ServerConfigurationTransport,
-  settings: LocalAgentConfiguration,
-  credentialRef?: string,
-): Promise<{ configuration: PortableAgentConfiguration }> {
-  let current: { configuration: PortableAgentConfiguration } | null = null
-  try {
-    current = await transport.configuration()
-  } catch (error) {
-    if (!isMissingServerAgentConfiguration(error)) throw error
-  }
-  const baseRevision = current?.configuration.revision ?? 0
-  return transport.publishConfiguration({
-    baseRevision,
-    configuration: buildServerAgentConfiguration(settings, baseRevision + 1, credentialRef),
-  })
 }

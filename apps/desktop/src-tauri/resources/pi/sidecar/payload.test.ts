@@ -70,7 +70,13 @@ describe('sidecar turn payload', () => {
     expect(() => decodePayload(encode({
       ...base, context: ['x'.repeat(30_000)], invocationOutline: ['y'.repeat(10_001)],
     }))).toThrow(/safety limit/)
-    expect(() => decodePayload(encode({ ...base, invocationOutline: [1] }))).toThrow(/invalid outline context/)
-    expect(() => decodePayload(encode({ ...base, thread: { callId: '../x', turn: 2 } }))).toThrow(/conversation turn/)
+    expect(() => decodePayload(encode({ ...base, invocationOutline: [1] }))).toThrow(/invalid invocationOutline/)
+    expect(() => decodePayload(encode({ ...base, thread: { callId: '../x', turn: 2 } }))).toThrow(/invalid thread/)
+  })
+
+  it('rejects a malformed run identifier instead of inventing one', () => {
+    expect(() => decodePayload(encode({ ...base, runId: '../escape' }))).toThrow(/invalid runId/)
+    expect(() => decodePayload(encode({ ...base, runId: undefined }))).toThrow(/invalid runId/)
+    expect(() => decodePayload('not base64 json')).toThrow(/Invalid agent invocation payload/)
   })
 })

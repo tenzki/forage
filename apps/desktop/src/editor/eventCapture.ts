@@ -1,3 +1,4 @@
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
 import {
   applySerializedSteps,
@@ -10,7 +11,13 @@ import {
   sha256Hex,
   type EventEnvelope,
 } from '@forage/domain'
-import type { TrashEntry } from '../types/tree'
+import {
+  compensationMeta,
+  domainMutationMeta,
+  isUpdateSuppressed,
+  projectionMeta,
+  remoteMeta,
+} from './transactionMeta'
 
 export interface DocumentEventContext {
   outlineId: string
@@ -23,17 +30,10 @@ export interface DocumentEventContext {
   origin?: 'desktop' | 'server' | 'migration'
 }
 
-export interface CompensationMetadata {
-  type: 'document.undo_applied' | 'document.redo_applied'
-  targetEventIds: string[]
-}
+export type { CompensationMetadata, EditorDomainMutation } from './transactionMeta'
 
-export const COMPENSATION_META = 'forageCompensation'
-export const DOMAIN_MUTATION_META = 'forageDomainMutation'
-
-export type EditorDomainMutation =
-  | { type: 'trash.entry_added'; entry: TrashEntry }
-  | { type: 'trash.entry_restored'; entryId: string }
+/** Raw key for callers that set the metadata themselves; prefer `domainMutationMeta`. */
+export const DOMAIN_MUTATION_META = domainMutationMeta.key
 
 export interface CapturedDocumentEvent {
   id: string
@@ -66,22 +66,84 @@ export type CapturedTrashEvent = Omit<CapturedDocumentEvent, 'type' | 'payload'>
 
 export type CapturedEditorEvent = CapturedDocumentEvent | CapturedTrashEvent
 
+/** Counts full-document hashes, so tests can hold capture to one per transaction. */
+export const documentHashMetrics = { computed: 0 }
+
+// A ProseMirror document is immutable and the editor state hands the very same
+// node to the next transaction as its `before`. Hashing by node identity
+// therefore chains events for free: the document an event leaves behind is
+// hashed once, and the next event finds that hash as its starting hash. A
+// document that changed without a captured event (a remote projection) is a
+// different node and is hashed on first use.
+const documentHashes = new WeakMap<ProseMirrorNode, Promise<string>>()
+
+function documentHash(doc: ProseMirrorNode): Promise<string> {
+  const cached = documentHashes.get(doc)
+  if (cached) return cached
+  documentHashMetrics.computed += 1
+  const hash = sha256Hex(canonicalJson(doc.toJSON()))
+  documentHashes.set(doc, hash)
+  hash.catch(() => { documentHashes.delete(doc) })
+  return hash
+}
+
+interface CapturedDocuments {
+  before: ProseMirrorNode
+  after: ProseMirrorNode
+}
+
+/** The documents behind an event captured here; absent for an event assembled elsewhere. */
+const capturedDocuments = new WeakMap<CapturedEditorEvent, CapturedDocuments>()
+
+/**
+ * Attach `before` and `after` as lazily serialized properties. Capture itself
+ * serializes nothing; the hash at finalization is the only full-document pass.
+ */
+function withDocuments<Event extends Omit<CapturedEditorEvent, 'before' | 'after'>>(
+  event: Event,
+  documents: CapturedDocuments,
+): Event & Pick<CapturedDocumentEvent, 'before' | 'after'> {
+  let before: Record<string, unknown> | undefined
+  let after: Record<string, unknown> | undefined
+  const captured = Object.defineProperties(event, {
+    before: {
+      enumerable: true,
+      configurable: true,
+      get: () => (before ??= documents.before.toJSON() as Record<string, unknown>),
+    },
+    after: {
+      enumerable: true,
+      configurable: true,
+      get: () => (after ??= documents.after.toJSON() as Record<string, unknown>),
+    },
+  }) as Event & Pick<CapturedDocumentEvent, 'before' | 'after'>
+  capturedDocuments.set(captured as unknown as CapturedEditorEvent, documents)
+  return captured
+}
+
 export function captureDocumentEvent(
   root: Transaction,
   appendedTransactions: readonly Transaction[],
   context: DocumentEventContext,
 ): CapturedEditorEvent | null {
   const transactions = [root, ...appendedTransactions]
-  if (root.getMeta('forageProjection') === true) return null
-  if (root.getMeta('preventUpdate') === true || root.getMeta('forageRemote') === true) return null
+  if (projectionMeta.get(root) === true) return null
+  if (isUpdateSuppressed(root) || remoteMeta.get(root) === true) return null
   const steps = transactions.flatMap((transaction) => transaction.steps)
   if (steps.length === 0 || !transactions.some((transaction) => transaction.docChanged)) return null
 
   const batch = captureStepBatch(root.before, steps)
-  const after = applySerializedSteps(root.before, batch.steps)
-  const compensation = root.getMeta(COMPENSATION_META) as CompensationMetadata | undefined
-  const domainMutation = root.getMeta(DOMAIN_MUTATION_META) as EditorDomainMutation | undefined
-  const base: Omit<CapturedDocumentEvent, 'type' | 'payload'> = {
+  const replayed = applySerializedSteps(root.before, batch.steps)
+  // The editor state continues from the last transaction's document; use that
+  // node so the next event's `before` is the node hashed here.
+  const committed = transactions[transactions.length - 1].doc
+  const documents: CapturedDocuments = {
+    before: root.before,
+    after: replayed.eq(committed) ? committed : replayed,
+  }
+  const compensation = compensationMeta.get(root)
+  const domainMutation = domainMutationMeta.get(root)
+  const base: Omit<CapturedDocumentEvent, 'type' | 'payload' | 'before' | 'after'> = {
     id: context.nextEventId(),
     outlineId: context.outlineId,
     actorId: context.actorId,
@@ -93,56 +155,62 @@ export function captureDocumentEvent(
     origin: context.origin ?? 'desktop',
     occurredAt: (context.now ?? (() => new Date().toISOString()))(),
     changeGroupId: context.nextChangeGroupId(),
-    before: root.before.toJSON() as Record<string, unknown>,
-    after: after.toJSON() as Record<string, unknown>,
   }
   if (domainMutation?.type === 'trash.entry_added') {
-    return {
+    return withDocuments({
       ...base,
       type: domainMutation.type,
       payload: {
         entry: domainMutation.entry as unknown as Record<string, unknown>,
         document: batch,
       },
-    }
+    }, documents)
   }
   if (domainMutation?.type === 'trash.entry_restored') {
-    return {
+    return withDocuments({
       ...base,
       type: domainMutation.type,
       payload: { entryId: domainMutation.entryId, document: batch },
-    }
+    }, documents)
   }
-  return {
+  return withDocuments({
     ...base,
-    type: compensation?.type ?? 'document.steps_applied',
+    type: compensation?.type ?? ('document.steps_applied' as const),
     payload: {
       ...batch,
       ...(compensation ? { targetEventIds: compensation.targetEventIds } : {}),
     },
-  }
+  }, documents)
 }
 
 export async function finalizeDocumentEvent(
   captured: CapturedEditorEvent,
 ): Promise<EventEnvelope> {
-  const beforeHash = await sha256Hex(canonicalJson(captured.before))
-  const afterHash = await sha256Hex(canonicalJson(captured.after))
+  const documents = capturedDocuments.get(captured)
+  const [beforeHash, afterHash] = await Promise.all(documents
+    ? [documentHash(documents.before), documentHash(documents.after)]
+    // An event assembled outside captureDocumentEvent only carries serialized documents.
+    : [sha256Hex(canonicalJson(captured.before)), sha256Hex(canonicalJson(captured.after))])
+  // Copy by key: reading `before` or `after` would serialize the document.
+  const envelope: Record<string, unknown> = {}
+  for (const key of Object.keys(captured)) {
+    if (key !== 'before' && key !== 'after' && key !== 'payload') {
+      envelope[key] = (captured as unknown as Record<string, unknown>)[key]
+    }
+  }
   if (captured.type === 'trash.entry_added' || captured.type === 'trash.entry_restored') {
-    const { before, after, payload, ...envelope } = captured
     return parseEventEnvelope({
       ...envelope,
       payload: {
-        ...payload,
-        document: { ...payload.document, beforeHash, afterHash },
+        ...captured.payload,
+        document: { ...captured.payload.document, beforeHash, afterHash },
       },
     })
   }
-  const { before, after, payload, ...envelope } = captured
   return parseEventEnvelope({
     ...envelope,
     payload: {
-      ...payload,
+      ...captured.payload,
       beforeHash,
       afterHash,
     },

@@ -1,0 +1,20 @@
+{
+  "name": "@forage/agent-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@forage/extension-api": "workspace:*",
+    "zod": "^4.1.5"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "pnpm typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "@types/node": "^26.2.0",
+    "vitest": "^4.1.1"
+  }
+}

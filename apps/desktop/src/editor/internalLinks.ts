@@ -8,13 +8,11 @@ import { newNodeId } from '../types/tree'
 import { collectBullets, type BulletEntry } from './outlineModel'
 import { InternalLinkSchema } from '@forage/document'
 import { editorPaneId } from './documentAccess'
+import { outlineEvents } from './outlineEvents'
 
-export const OUTLINE_INTERNAL_LINK_EVENT = 'outline:internal-link'
 export interface InternalLinkRequest { targetId: string; sourcePaneId?: string; openRight?: boolean }
 export function requestInternalNavigation(editor: Editor, targetId: string, openRight = false): void {
-  window.dispatchEvent(new CustomEvent<InternalLinkRequest>(OUTLINE_INTERNAL_LINK_EVENT, {
-    detail: { targetId, sourcePaneId: editorPaneId(editor), openRight },
-  }))
+  outlineEvents.emit('internalLink', { targetId, sourcePaneId: editorPaneId(editor), openRight })
 }
 
 const internalLinkPluginKey = new PluginKey('outlineInternalLinks')

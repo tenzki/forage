@@ -12,7 +12,7 @@ import {
   callIdSchema,
   MAX_ANSWER_CHARS,
   runStatusSchema,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 const boundedId = z.string().trim().min(1).max(128)
 const revision = z.number().int().nonnegative()

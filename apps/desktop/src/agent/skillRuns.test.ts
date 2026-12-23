@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ActivityCall } from '../components/Agent/ActivitySidebar'
+import type { ActivityCall } from './activity'
 import { groupSkillCalls } from './skillCalls'
 import { conversationReply, parseSteeredPrompt, steeredPrompt } from './skillRuns'
 

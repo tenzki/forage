@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../native/invoke'
 
 export const SERVER_PROVISIONING_STEPS = [
   'connection',

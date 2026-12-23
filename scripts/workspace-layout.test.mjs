@@ -46,15 +46,15 @@ test('the desktop owns its frontend and Tauri sources', () => {
 
 test('the portable agent runtime is a dependency-light workspace package', () => {
   assert.equal(
-    existsSync(path.join(repositoryRoot, 'packages/agent-runtime/package.json')),
+    existsSync(path.join(repositoryRoot, 'packages/agent-contracts/package.json')),
     true,
-    'packages/agent-runtime/package.json must exist',
+    'packages/agent-contracts/package.json must exist',
   )
 
-  const manifest = readJson('packages/agent-runtime/package.json')
-  assert.equal(manifest.name, '@forage/agent-runtime')
+  const manifest = readJson('packages/agent-contracts/package.json')
+  assert.equal(manifest.name, '@forage/agent-contracts')
   assert.equal(manifest.exports, './src/index.ts')
-  assert.equal(existsSync(path.join(repositoryRoot, 'packages/agent-runtime/tsconfig.json')), true)
+  assert.equal(existsSync(path.join(repositoryRoot, 'packages/agent-contracts/tsconfig.json')), true)
 
   const dependencyNames = Object.keys(manifest.dependencies ?? {})
   for (const forbidden of ['react', '@tauri-apps/api', 'fastify', 'pg']) {
@@ -78,7 +78,7 @@ test('extensions have isolated workspace projects and Node test environments', (
   assert.equal(apiManifest.private, true)
   assert.equal(hostManifest.name, '@forage/extension-host')
   assert.equal(hostManifest.private, true)
-  assert.equal(hostManifest.dependencies['@forage/agent-runtime'], 'workspace:*')
+  assert.equal(hostManifest.dependencies['@forage/agent-contracts'], 'workspace:*')
   assert.equal(hostManifest.dependencies['@forage/extension-api'], 'workspace:*')
   assert.equal(extensionsManifest.name, '@forage/extensions')
   assert.equal(extensionsManifest.private, true)
@@ -87,7 +87,7 @@ test('extensions have isolated workspace projects and Node test environments', (
   assert.equal(systemOneManifest.private, true)
   assert.deepEqual(systemOneManifest.dependencies, { '@forage/extension-api': 'workspace:*' })
   assert.equal(sidecarManifest.dependencies['@forage/extension-host'], 'workspace:*')
-  assert.equal(sidecarManifest.dependencies['@forage/agent-runtime'], 'workspace:*')
+  assert.equal(sidecarManifest.dependencies['@forage/agent-contracts'], 'workspace:*')
   assert.equal(typeof sidecarManifest.scripts.build, 'string')
   assert.equal(typeof sidecarManifest.scripts.typecheck, 'string')
 
@@ -101,10 +101,11 @@ test('extensions have isolated workspace projects and Node test environments', (
   assert.match(hostVitest, /environment: 'node'/)
   assert.match(extensionsVitest, /environment: 'node'/)
   assert.match(systemOneVitest, /environment: 'node'/)
-  assert.match(rootVitest, /packages\/extension-api\/\*\*/)
-  assert.match(rootVitest, /packages\/extension-host\/\*\*/)
-  assert.match(rootVitest, /extensions\/\*\*/)
-  assert.match(rootVitest, /resources\/pi\/sidecar\/\*\*/)
+  // The root config runs each package through its own project config, never under the desktop environment.
+  assert.match(rootVitest, /'packages\/\*\/vitest\.config\.ts'/)
+  assert.match(rootVitest, /'extensions\/\*\/vitest\.config\.ts'/)
+  assert.match(rootVitest, /resources\/pi\/sidecar\/vitest\.config\.ts/)
+  assert.match(rootVitest, /include: \['apps\/desktop\/src\/\*\*\/\*\.test\.\{ts,tsx\}'\]/)
   assert.equal(existsSync(path.join(repositoryRoot, 'extensions/reference/forage.extension.json')), true)
   assert.equal(existsSync(path.join(repositoryRoot, 'extensions/system-one/forage.extension.json')), true)
 })

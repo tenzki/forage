@@ -3,8 +3,9 @@ import { DocumentCoordinator } from '../editor/DocumentCoordinator'
 import { getOutlinerUiState, setZoom, navigateBack, navigateForward } from '../editor/outlinerUi'
 import { findBullet, trashBullet, restoreBullet, moveBulletTo } from '../editor/outlineModel'
 import { WorkspaceController } from './WorkspaceController'
-import { OUTLINE_INTERNAL_LINK_EVENT, type InternalLinkRequest } from '../editor/internalLinks'
-import { OUTLINE_LINK_PEEK_EVENT, type LinkPeekRequest } from '../editor/externalLinks'
+import type { InternalLinkRequest } from '../editor/internalLinks'
+import type { LinkPeekRequest } from '../editor/externalLinks'
+import { outlineEvents } from '../editor/outlineEvents'
 import { openUrl } from '@tauri-apps/plugin-opener'
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }))
 
@@ -105,9 +106,7 @@ describe('workspace navigation over canonical views', () => {
   it('addresses internal gestures to their source and uses platform-specific open-right modifiers', () => {
     const { a } = fixture()
     const events: InternalLinkRequest[] = []
-    const listener = (event: Event) => events.push((event as CustomEvent<InternalLinkRequest>).detail)
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
-    disposals.push(() => window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener))
+    disposals.push(outlineEvents.on('internalLink', (request) => { events.push(request) }))
     const pos = findBullet(a.editor.state.doc, 'alpha')!.pos + 2
     a.editor.view.dispatch(a.editor.state.tr.insert(pos, a.editor.schema.text('Reference ', [a.editor.schema.marks.internalLink.create({ targetId: 'beta' })])))
     const link = a.editor.view.dom.querySelector('a[data-internal-node-id="beta"]')!
@@ -126,9 +125,7 @@ describe('workspace navigation over canonical views', () => {
   it('addresses external links to their source node/pane and preserves external-browser gestures', () => {
     const { a } = fixture()
     const requests: LinkPeekRequest[] = []
-    const listener = (event: Event) => requests.push((event as CustomEvent<LinkPeekRequest>).detail)
-    window.addEventListener(OUTLINE_LINK_PEEK_EVENT, listener)
-    disposals.push(() => window.removeEventListener(OUTLINE_LINK_PEEK_EVENT, listener))
+    disposals.push(outlineEvents.on('linkPeek', (request) => { requests.push(request) }))
     const pos = findBullet(a.editor.state.doc, 'alpha')!.pos + 2
     a.editor.view.dispatch(a.editor.state.tr.insert(pos, a.editor.schema.text('Website ', [a.editor.schema.marks.link.create({ href: 'https://example.test/page' })])))
     const link = a.editor.view.dom.querySelector('a[href="https://example.test/page"]')!

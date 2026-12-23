@@ -12,7 +12,7 @@ pnpm --filter @forage/extensions typecheck
 pnpm --filter @forage/extensions test
 ```
 
-These commands require only the installed workspace dependencies. They do not launch Tauri, contact a model, connect to PostgreSQL, or modify `~/.forage`. The repository-wide extension integration suite is `pnpm test:extensions`.
+These commands require only the installed workspace dependencies. They do not launch Tauri, contact a model, connect to PostgreSQL, or modify `~/.forage`. The repository-wide extension integration suite is `pnpm test`.
 
 ## Local authoring loop
 

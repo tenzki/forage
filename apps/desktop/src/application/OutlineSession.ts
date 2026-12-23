@@ -82,6 +82,23 @@ export interface SessionSyncEngine {
   sync(streamed?: StreamedBatch): Promise<void>
 }
 
+export type ProjectionListener = (projection: SynchronizedOutline) => void | Promise<void>
+
+/** What the synchronization schedule needs from its host; `window` satisfies the first four. */
+export interface SyncScheduleEnvironment {
+  setTimeout(handler: () => void, delay: number): number
+  clearTimeout(handle: number): void
+  addEventListener(type: 'focus' | 'online', listener: () => void): void
+  removeEventListener(type: 'focus' | 'online', listener: () => void): void
+  /** True while the server stream delivers changes, so polling is only a safety net. */
+  streamLive(): boolean
+}
+
+/** Interval between synchronizations while changes arrive on their own. */
+export const SAFETY_SYNC_INTERVAL_MS = 5 * 60_000
+/** Interval between synchronizations of a server outline with no live stream. */
+export const UNSTREAMED_SYNC_INTERVAL_MS = 15_000
+
 interface OutlineSessionOptions {
   nextId?: () => string
   now?: () => string
@@ -99,8 +116,11 @@ export class OutlineSession {
   private persistenceBlocked = false
   private checkpointInProgress = false
   private background: Promise<void> = Promise.resolve()
-  private activeSynchronization: Promise<SynchronizedOutline | null> | null = null
+  private runningSynchronization: Promise<SynchronizedOutline | null> | null = null
+  private queuedSynchronization: Promise<SynchronizedOutline | null> | null = null
+  private stopSchedule: (() => void) | null = null
   private readonly listeners = new Set<() => void>()
+  private readonly projectionListeners = new Set<ProjectionListener>()
   private readonly syncEngineFactory: (onState: (state: SyncState) => void) => SessionSyncEngine
   private status: OutlineSessionStatus = {
     syncState: { kind: 'offline' },
@@ -350,54 +370,121 @@ export class OutlineSession {
     }
   }
 
-  async synchronize(
-    applyProjection?: (projection: SynchronizedOutline) => void | Promise<void>,
-    streamed?: StreamedBatch,
-  ): Promise<SynchronizedOutline | null> {
-    if (this.activeSynchronization) return this.activeSynchronization
-    const synchronization = this.appendQueue.then(async () => {
-      if (this.persistenceBlocked || !this.identityValue) return null
-      try {
-        const engine = this.createSyncEngine()
-        await engine.sync(streamed)
-        this.recordStreamSupport(engine)
-        if (engine.state.kind !== 'up-to-date') return null
-        this.serverRevision = engine.state.revision
-        const replay = await this.repository.loadReplayInput(this.identityValue.outlineId)
-        if (!replay) return null
-        let state = replayOutlineEvents(replay.state, replay.events)
-        const normalizedDoc = normalizeOutlinerDoc(
-          state.doc as JsonValue,
-          this.nextId,
-        ) as Record<string, unknown>
-        const repair = await buildDocumentRepairEvent(state, normalizedDoc, {
-          ...this.identityValue,
-          baseRevision: engine.state.revision,
-          nextEventId: this.nextId,
-          now: this.now,
-        })
-        let historyInvalidated = engine.historyInvalidated
-        if (repair) {
-          this.localSequence = await this.repository.append(repair.event)
-          state = repair.state
-          historyInvalidated = true
-        }
-        const result = { state, historyInvalidated, appliedEvents: engine.appliedEvents ?? [] }
-        await applyProjection?.(result)
-        return result
-      } catch (error) {
-        this.updateStatus({
-          syncState: { kind: 'server-unavailable', message: errorMessage(error) },
-        })
-        return null
-      }
+  /**
+   * Register the receiver of synchronized outlines. Every synchronization that
+   * produces a projection delivers it here, whoever requested it.
+   */
+  onProjection(listener: ProjectionListener): () => void {
+    this.projectionListeners.add(listener)
+    return () => { this.projectionListeners.delete(listener) }
+  }
+
+  /**
+   * Request a synchronization. Requests run one at a time. A request made while
+   * one is running is served by a single follow-up that starts as soon as the
+   * running one ends, so it covers whatever the running one started too early
+   * to see. The follow-up pulls in full; a streamed batch only shortens a
+   * synchronization that can start at once.
+   */
+  synchronize(streamed?: StreamedBatch): Promise<SynchronizedOutline | null> {
+    if (this.queuedSynchronization) return this.queuedSynchronization
+    const running = this.runningSynchronization
+    if (!running) return this.startSynchronization(streamed)
+    const queued = running.then(() => {
+      this.queuedSynchronization = null
+      return this.startSynchronization()
     })
-    this.activeSynchronization = synchronization
+    this.queuedSynchronization = queued
+    return queued
+  }
+
+  /**
+   * The server reported a change, by stream or by a finished server run. Ignored
+   * until a schedule is running: before that nothing receives the projection.
+   */
+  notifyRemoteChange(streamed?: StreamedBatch): Promise<SynchronizedOutline | null> {
+    if (!this.stopSchedule) return Promise.resolve(null)
+    return this.synchronize(streamed)
+  }
+
+  /**
+   * Synchronize now, then on a timer, and whenever the window regains focus or
+   * the network returns. Returns the function that stops the schedule.
+   */
+  startSyncSchedule(environment: SyncScheduleEnvironment): () => void {
+    this.stopSchedule?.()
+    let stopped = false
+    let timer: number | null = null
+    const schedule = () => {
+      if (stopped) return
+      const streamed = this.status.storageBackend.kind !== 'server' || environment.streamLive()
+      timer = environment.setTimeout(() => {
+        timer = null
+        void this.synchronize().finally(schedule)
+      }, streamed ? SAFETY_SYNC_INTERVAL_MS : UNSTREAMED_SYNC_INTERVAL_MS)
+    }
+    const wake = () => { void this.synchronize() }
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      if (timer !== null) environment.clearTimeout(timer)
+      environment.removeEventListener('focus', wake)
+      environment.removeEventListener('online', wake)
+      if (this.stopSchedule === stop) this.stopSchedule = null
+    }
+    this.stopSchedule = stop
+    void this.synchronize()
+    schedule()
+    environment.addEventListener('focus', wake)
+    environment.addEventListener('online', wake)
+    return stop
+  }
+
+  private startSynchronization(streamed?: StreamedBatch): Promise<SynchronizedOutline | null> {
+    const synchronization = this.appendQueue.then(() => this.synchronizeNow(streamed))
+    this.runningSynchronization = synchronization
     this.appendQueue = synchronization.then(() => undefined)
+    void synchronization.then(() => {
+      if (this.runningSynchronization === synchronization) this.runningSynchronization = null
+    })
+    return synchronization
+  }
+
+  private async synchronizeNow(streamed?: StreamedBatch): Promise<SynchronizedOutline | null> {
+    if (this.persistenceBlocked || !this.identityValue) return null
     try {
-      return await synchronization
-    } finally {
-      if (this.activeSynchronization === synchronization) this.activeSynchronization = null
+      const engine = this.createSyncEngine()
+      await engine.sync(streamed)
+      this.recordStreamSupport(engine)
+      if (engine.state.kind !== 'up-to-date') return null
+      this.serverRevision = engine.state.revision
+      const replay = await this.repository.loadReplayInput(this.identityValue.outlineId)
+      if (!replay) return null
+      let state = replayOutlineEvents(replay.state, replay.events)
+      const normalizedDoc = normalizeOutlinerDoc(
+        state.doc as JsonValue,
+        this.nextId,
+      ) as Record<string, unknown>
+      const repair = await buildDocumentRepairEvent(state, normalizedDoc, {
+        ...this.identityValue,
+        baseRevision: engine.state.revision,
+        nextEventId: this.nextId,
+        now: this.now,
+      })
+      let historyInvalidated = engine.historyInvalidated
+      if (repair) {
+        this.localSequence = await this.repository.append(repair.event)
+        state = repair.state
+        historyInvalidated = true
+      }
+      const result = { state, historyInvalidated, appliedEvents: engine.appliedEvents ?? [] }
+      for (const listener of [...this.projectionListeners]) await listener(result)
+      return result
+    } catch (error) {
+      this.updateStatus({
+        syncState: { kind: 'server-unavailable', message: errorMessage(error) },
+      })
+      return null
     }
   }
 

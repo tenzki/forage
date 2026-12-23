@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionToolDefinition, ExtensionToolExecutionContext, ForageExtensionHost } from '@forage/extension-api'
-import { extensionToolResultSchema } from '@forage/agent-runtime'
+import { extensionToolResultSchema } from '@forage/agent-contracts'
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), readFile: vi.fn(), codex: vi.fn() }))
 vi.mock('undici', () => ({ fetch: mocks.fetch }))

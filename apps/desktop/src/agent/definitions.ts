@@ -5,8 +5,8 @@ import type {
   ExtensionSkillDefinition,
   LlmSkillDefinition,
   SkillDefinition as RuntimeSkillDefinition,
-} from '@forage/agent-runtime'
-import { extensionSkillDefinitionSchema } from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
+import { extensionSkillDefinitionSchema } from '@forage/agent-contracts'
 
 export type AgentDefinition = RuntimeAgentDefinition
 export type SkillDefinition = RuntimeSkillDefinition | LegacySkillDefinition

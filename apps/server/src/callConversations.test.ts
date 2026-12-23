@@ -6,14 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Transform } from '@tiptap/pm/transform'
 import { captureStepBatch, createOutlineSchema, queryCanonicalOutline, repairSystemNodes } from '@forage/document'
 import { canonicalJson, createInitialOutlineState, parseEventEnvelope, sha256Hex, type OutlineState } from '@forage/domain'
-import type { RuntimeTool } from '@forage/agent-runtime'
+import type { RuntimeTool } from '@forage/agent-contracts'
 import {
   fauxAssistantMessage, fauxText, fauxToolCall, scriptedModel, type Context, type FauxResponseStep,
 } from '@forage/pi-runtime/test-support'
 import { buildServer } from './app'
 import { FileSystemAssetStorage } from './assets'
 import { redactCredentialText, settledTurnEntries } from './callConversations'
-import type { AgentEngine } from './config'
 import { InMemoryProviderCredentialStore, ServerCredentialService } from './credentialService'
 import { InMemoryServerRepository, requireBoundOutline } from './repository'
 import { ServerAgentRunner } from './serverRunner'
@@ -41,7 +40,7 @@ function seedState(): OutlineState {
   return createInitialOutlineState(repaired.doc)
 }
 
-async function conversationServer(options: { engine?: AgentEngine; budget?: number; tools?: RuntimeTool[] } = {}) {
+async function conversationServer(options: { budget?: number; tools?: RuntimeTool[] } = {}) {
   const repository = new InMemoryServerRepository({ instanceId: 'instance-test' })
   const bootstrap = await repository.bootstrapOwner('owner@test.invalid')
   await repository.claimOutline(await repository.authenticate(bootstrap.deviceToken, 'sync'), { outlineId: OUTLINE_ID, name: 'Notes' })
@@ -54,16 +53,12 @@ async function conversationServer(options: { engine?: AgentEngine; budget?: numb
     encryptionKeys: [{ version: 1, keyBase64: Buffer.alloc(32, 4).toString('base64') }],
   })
   const toolIds = (options.tools ?? []).map((tool) => tool.id)
-  const serverFor = (engine: AgentEngine) => {
-    const app = buildServer({
-      repository, credentialService: credentials, supportedAgentToolIds: toolIds, logger: false,
-      assetStorage: new FileSystemAssetStorage(assetRoot), agentEngine: engine,
-      ...(options.budget === undefined ? {} : { conversationBudgetBytes: options.budget }),
-    })
-    cleanups.push(() => app.close())
-    return app
-  }
-  const app = serverFor(options.engine ?? 'pi')
+  const app = buildServer({
+    repository, credentialService: credentials, supportedAgentToolIds: toolIds, logger: false,
+    assetStorage: new FileSystemAssetStorage(assetRoot),
+    ...(options.budget === undefined ? {} : { conversationBudgetBytes: options.budget }),
+  })
+  cleanups.push(() => app.close())
   const headers = { authorization: `Bearer ${bootstrap.deviceToken}` }
   await app.inject({
     method: 'PUT', url: `/api/v1/outlines/${OUTLINE_ID}/agent-configuration`, headers,
@@ -83,17 +78,15 @@ async function conversationServer(options: { engine?: AgentEngine; budget?: numb
   })
 
   const scripts: FauxResponseStep[][] = []
-  const runnerFor = (engine: AgentEngine) => new ServerAgentRunner({
-    repository, credentials, tools: options.tools ?? [], workerId: 'worker', leaseMs: 30_000, engine,
+  const runner = new ServerAgentRunner({
+    repository, credentials, tools: options.tools ?? [], workerId: 'worker', leaseMs: 30_000,
     piModelFactory: async () => scriptedModel(scripts.shift() ?? []),
-    modelFactory: () => { throw new Error('The legacy model is not used in these tests.') },
   })
-  const runner = runnerFor(options.engine ?? 'pi')
   let invocations = 0
 
-  const admit = async (prompt: string, conversation?: { callId: string; turn: number }, target = app) => {
+  const admit = async (prompt: string, conversation?: { callId: string; turn: number }) => {
     invocations += 1
-    return target.inject({
+    return app.inject({
       method: 'POST', url: `/api/v1/outlines/${OUTLINE_ID}/agent-runs`, headers,
       payload: {
         version: 2, invocationId: `invocation-${invocations}`, sourceNodeId: CALL_BULLET, skillId: 'research', prompt,
@@ -103,15 +96,15 @@ async function conversationServer(options: { engine?: AgentEngine; budget?: numb
     })
   }
   /** Claim the next queued run and execute it with the scripted model responses. */
-  const work = async (responses: FauxResponseStep[], using = runner) => {
+  const work = async (responses: FauxResponseStep[]) => {
     scripts.push(responses)
     const run = await repository.agentStore.claimNext('worker', new Date(), 30_000)
     if (!run) throw new Error('No run was queued.')
-    await using.execute(run)
+    await runner.execute(run)
     return (await app.inject({ method: 'GET', url: `/api/v1/outlines/${OUTLINE_ID}/agent-runs/${run.id}`, headers })).json()
   }
   const outlineTexts = async () => queryCanonicalOutline((await repository.checkpoint(OUTLINE_ID)).state).nodes().map((node) => node.text)
-  return { app, serverFor, runnerFor, repository, device, headers, admit, work, outlineTexts }
+  return { app, repository, device, headers, admit, work, outlineTexts }
 }
 
 function emitOutline(nodes: unknown[]) {
@@ -230,25 +223,6 @@ describe('server call conversations', () => {
     expect(invalid.statusCode).toBe(400)
   })
 
-  it('refuses replies after rolling back to the legacy engine and keeps the transcript', async () => {
-    const server = await conversationServer()
-    const first = (await server.admit('Research tides.')).json().runId
-    await server.work([emitOutline([{ text: 'Version 1' }])])
-    const stored = await server.repository.agentStore.conversationEntries(first, 2)
-    expect(stored.length).toBeGreaterThan(0)
-
-    const legacy = server.serverFor('legacy')
-    const refused = await server.admit('Continue.', { callId: first, turn: 2 }, legacy)
-    expect(refused.statusCode).toBe(409)
-    expect(refused.json().error).toMatchObject({ code: 'conversation_unavailable', recoveryAction: 'run_again' })
-
-    // A reply admitted before the rollback fails closed instead of running without its history.
-    await server.admit('Continue.', { callId: first, turn: 2 })
-    const failed = await server.work([], server.runnerFor('legacy'))
-    expect(failed).toMatchObject({ status: 'failed', error: { code: 'conversation_unavailable', retryable: false } })
-    expect(await server.repository.agentStore.conversationEntries(first, 2)).toEqual(stored)
-  })
-
   it('records the turn and retains a revision unplaced when the invocation bullet is gone', async () => {
     const server = await conversationServer()
     const first = (await server.admit('Research tides.')).json().runId
@@ -257,7 +231,7 @@ describe('server call conversations', () => {
     await deleteNode(server.repository, server.device, CALL_BULLET)
     const unplaced = await server.work([emitOutline([{ text: 'Version 2' }])])
     expect(unplaced).toMatchObject({ status: 'completed_unplaced', callId: first, turn: 2 })
-    expect(await server.repository.agentStore.conversationEntries(first, 3)).not.toEqual([])
+    expect(await server.repository.agentStore.conversationEntries(OUTLINE_ID, first, 3)).not.toEqual([])
   })
 
   it('clears finished calls with their transcripts but keeps a call with a retained unplaced result', async () => {
@@ -276,8 +250,8 @@ describe('server call conversations', () => {
     expect(cleared.json()).toEqual({ deletedRuns: 2 })
     const remaining = await server.repository.agentStore.listRuns(OUTLINE_ID, 10)
     expect(remaining.map((run) => run.id)).toEqual([retained])
-    expect(await server.repository.agentStore.conversationEntries(finished, 3)).toEqual([])
-    expect(await server.repository.agentStore.conversationEntries(retained, 2)).not.toEqual([])
+    expect(await server.repository.agentStore.conversationEntries(OUTLINE_ID, finished, 3)).toEqual([])
+    expect(await server.repository.agentStore.conversationEntries(OUTLINE_ID, retained, 2)).not.toEqual([])
   })
 
   it('deletes finished transcripts past the age limit, after which replies start over', async () => {
@@ -292,7 +266,7 @@ describe('server call conversations', () => {
 
   it('stores turns without credential values or credential-shaped text', async () => {
     const leaky: RuntimeTool = {
-      id: 'web_read', name: 'Read webpage', description: 'Reads a page.',
+      id: 'web_read', name: 'Read webpage', description: 'Reads a page.', replay: 'safe', origin: 'builtin',
       execute: async () => ({
         trust: 'untrusted', sourceType: 'webpage', canonicalUrl: 'https://example.com',
         content: `key ${API_KEY} and Authorization: Bearer abc.def.ghi and refresh_token=rotate-me`,
@@ -304,7 +278,7 @@ describe('server call conversations', () => {
       fauxAssistantMessage(fauxToolCall('web_read', { url: 'https://example.com' })),
       emitOutline([{ text: 'Version 1' }]),
     ])
-    const stored = JSON.stringify(await server.repository.agentStore.conversationEntries(first, 2))
+    const stored = JSON.stringify(await server.repository.agentStore.conversationEntries(OUTLINE_ID, first, 2))
     expect(stored).toContain('[redacted]')
     for (const secret of [API_KEY, 'abc.def.ghi', 'rotate-me']) expect(stored).not.toContain(secret)
   })

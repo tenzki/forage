@@ -1,6 +1,6 @@
 import { documentEditor } from '../editor/documentAccess'
 import type { Editor } from '@tiptap/react'
-import { parseStructuredResult } from '@forage/agent-runtime'
+import { parseStructuredResult } from '@forage/agent-contracts'
 import type { LocalAgentRun } from '../persistence/eventStore'
 import { commitStructuredAgentResult, insertExtensionSkillResult } from './insertIntoEditor'
 

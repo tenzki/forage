@@ -8,11 +8,12 @@ import {
   type ExtensionManagementRequest,
   type ExtensionManagementResponse,
   type ExtensionSourceConfiguration,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { ExtensionConfigurationStore } from './configuration'
 import { inventoryExtensions } from './inventory'
 import { ExtensionPackageLifecycle, type PackageCommandRunner } from './lifecycle'
 import { validateForageExtensionEntry } from './runtime'
+import { normalizePath } from './paths'
 
 export interface ExtensionEntryValidator {
   (entry: ExtensionCatalogEntry, configuration: ExtensionSourceConfiguration, signal: AbortSignal): Promise<ExtensionDiagnostic[]>
@@ -229,7 +230,7 @@ function success(
   } | {
     preview: {
       previewId: string
-      requestedSource: import('@forage/agent-runtime').ExtensionSourceRequest
+      requestedSource: import('@forage/agent-contracts').ExtensionSourceRequest
       entry: ExtensionCatalogEntry
     }
   }),
@@ -261,10 +262,6 @@ function assertDeclaredConfiguration(
   for (const key of Object.keys(secretReferences)) {
     if (declarations.get(key)?.type !== 'secret') throw new Error(`Secret ${key} is not declared by this extension.`)
   }
-}
-
-function normalizePath(value: string): string {
-  return value.split('\\').join('/')
 }
 
 function failure(request: ExtensionManagementRequest, diagnostics: ExtensionDiagnostic[]): ExtensionManagementResponse {

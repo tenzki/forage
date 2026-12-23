@@ -95,12 +95,14 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "support/mod.rs"]
+mod support;
+#[cfg(target_os = "macos")]
 mod verification {
+    use crate::support::{javascript, require};
     use std::time::Duration;
 
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use objc2_web_kit::WKWebView;
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager};
@@ -109,45 +111,7 @@ mod verification {
     const A: &str = "clip-probe-a";
     const B: &str = "clip-probe-b";
 
-    fn require(condition: bool, message: &str) -> Result<(), String> {
-        condition.then_some(()).ok_or_else(|| message.to_string())
-    }
 
-    async fn javascript(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
-        let view = app.get_webview(label).ok_or("Missing native page")?;
-        let script = format!("JSON.stringify({script})");
-        let (done, received) = oneshot::channel();
-        view.with_webview(move |platform| {
-            // Callback may only be called once, and never outlives its channel.
-            let done = std::cell::Cell::new(Some(done));
-            let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                let result = if !error.is_null() || value.is_null() {
-                    Err("WebKit JavaScript evaluation failed".to_string())
-                } else {
-                    // SAFETY: JSON.stringify returns an NSString through WebKit's
-                    // completion callback. This fixture never returns another type.
-                    let text = unsafe { &*value.cast::<NSString>() }.to_string();
-                    serde_json::from_str(&text).map_err(|error| error.to_string())
-                };
-                if let Some(done) = done.take() {
-                    let _ = done.send(result);
-                }
-            });
-            // SAFETY: with_webview runs on the main thread with a live WKWebView.
-            unsafe {
-                let web = &*platform.inner().cast::<WKWebView>();
-                web.evaluateJavaScript_completionHandler(
-                    &NSString::from_str(&script),
-                    Some(&callback),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), received)
-            .await
-            .map_err(|_| "JavaScript evaluation timed out".to_string())?
-            .map_err(|_| "JavaScript evaluation callback dropped".to_string())?
-    }
 
     async fn ready(app: &AppHandle, label: &str) -> Result<(), String> {
         for _ in 0..100 {

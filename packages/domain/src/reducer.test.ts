@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EditorState } from '@tiptap/pm/state'
-import { captureStepBatch, createOutlineSchema, createReplayOutlineSchema } from '../../document/src'
+import { captureStepBatch, createOutlineSchema, createReplayOutlineSchema } from '@forage/document'
 import {
   createCheckpoint,
   createInitialOutlineState,

@@ -8,14 +8,6 @@ export interface OutlineNodeSnapshot {
   ancestorTexts: string[]
 }
 
-export interface SnapshotSearchResult {
-  nodeId: string
-  text: string
-  depth: number
-  context: string
-  matchField: 'text' | 'ancestor'
-}
-
 /**
  * Build a searchable snapshot of the outline at a given point. Each listItem
  * that has a nodeId and non-empty text becomes one entry with its ancestry.
@@ -63,78 +55,4 @@ export function buildOutlineSnapshot(
     }
   }
   return entries.slice(0, endIndex)
-}
-
-/**
- * Full-text search over the snapshot. Returns nodes whose text or ancestor
- * text contains the query (case-insensitive). Results are ranked by field
- * (text matches first, then by depth shallow-first).
- */
-export function searchSnapshot(
-  snapshot: OutlineNodeSnapshot[],
-  query: string,
-  maxResults = 10,
-): SnapshotSearchResult[] {
-  const lower = query.toLowerCase().trim()
-  if (!lower) return []
-
-  const withScore: Array<{ result: SnapshotSearchResult; score: number }> = []
-
-  for (const node of snapshot) {
-    const textLower = node.text.toLowerCase()
-    // Text match (primary).
-    if (textLower.includes(lower)) {
-      withScore.push({
-        result: {
-          nodeId: node.nodeId,
-          text: node.text,
-          depth: node.depth,
-          context: ancestorLine(node),
-          matchField: 'text',
-        },
-        score: 0 + node.depth, // shallow = better
-      })
-      continue
-    }
-    // Ancestor match (secondary).
-    const ancIndex = node.ancestorTexts.findIndex((a) => a.toLowerCase().includes(lower))
-    if (ancIndex !== -1) {
-      withScore.push({
-        result: {
-          nodeId: node.nodeId,
-          text: node.text,
-          depth: node.depth,
-          context: ancestorLine(node),
-          matchField: 'ancestor',
-        },
-        score: 1000 + node.depth, // always ranked below text matches
-      })
-    }
-  }
-
-  withScore.sort((a, b) => a.score - b.score)
-
-  return withScore.slice(0, Math.max(1, Math.min(maxResults, 20))).map((item) => item.result)
-}
-
-function ancestorLine(node: OutlineNodeSnapshot): string {
-  const parts = [...node.ancestorTexts].reverse() // root first
-  parts.push(node.text)
-  return parts.join(' / ')
-}
-
-/** Format results for the LLM as readable text. */
-export function formatSnapshotResults(
-  results: SnapshotSearchResult[],
-  query: string,
-): string {
-  if (!results.length) return `No existing nodes match "${query}".`
-  const header = `Found ${results.length} matching node(s) for "${query}":\n\n`
-  const body = results
-    .map((r, i) => {
-      const tag = r.matchField === 'ancestor' ? ' (ancestor match)' : ''
-      return `${i + 1}. [${r.depth}] ${r.text}${tag}\n   Path: ${r.context}`
-    })
-    .join('\n\n')
-  return header + body
 }

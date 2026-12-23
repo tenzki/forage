@@ -84,6 +84,15 @@ export async function resolveAutomationMatches(
   }, signal))
 }
 
+/** The enabled policy a capture selects, or undefined when automation is off or nothing matches. */
+export function selectAutomationPolicy(
+  rawPolicies: AutomationPolicySet | null, facts: CaptureFacts,
+): AutomationPolicySet['policies'][number] | undefined {
+  if (!rawPolicies) return undefined
+  const set = automationPolicySetSchema.parse(rawPolicies)
+  return set.enabled ? firstMatchingPolicy(set, facts) : undefined
+}
+
 // Rules are checked in priority order and only the first enabled match runs.
 function firstMatchingPolicy(set: AutomationPolicySet, facts: CaptureFacts): AutomationPolicySet['policies'][number] | undefined {
   return set.policies

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyActivityEvent, callsFromHistory, fromRuntimeEvent } from './activityCalls'
-import type { ActivityCall } from '../components/Agent/ActivitySidebar'
+import type { ActivityCall } from './activity'
 import type { LocalAgentRunHistory } from '../persistence/eventStore'
 
 const snapshot = {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fauxAssistantMessage, fauxText, fauxToolCall, type Context } from '@earendil-works/pi-ai'
-import type { ActivityEvent, RuntimeTool, UntrustedSourceMaterial } from '@forage/agent-runtime'
+import type { ActivityEvent, RuntimeTool, UntrustedSourceMaterial } from '@forage/agent-contracts'
 
 import { createFileConversationStore } from './conversation-store'
 import { CALL_LIMIT_MESSAGE } from './limits'
@@ -32,6 +32,8 @@ function webRead(executed: string[] = []): RuntimeTool {
     id: 'web_read',
     name: 'Web read',
     description: 'Reads a public page.',
+    replay: 'safe',
+    origin: 'builtin',
     execute: async (arguments_) => {
       const url = String(arguments_.url)
       executed.push(url)
@@ -110,6 +112,23 @@ describe('runPiTurn', () => {
     ])
     expect(activity.map((event) => event.sequence)).toEqual([1, 2, 3, 4, 5])
     expect(activity[2].detail).toBe('url: https://example.com/tides')
+  })
+
+  it('labels activity from the declared origin, not from an mcp_ name prefix', async () => {
+    const prefixed = `mcp_s_${'a'.repeat(48)}`
+    const labels = async (id: string, origin: RuntimeTool['origin']) => {
+      const activity: ActivityEvent[] = []
+      const { adapters: turnAdapters } = await adapters([
+        fauxAssistantMessage(fauxToolCall(id, {})), emitOutline('Done.'),
+      ], {
+        runtimeTools: [{ id, name: 'Notes · Search', description: 'Searches.', replay: 'unsafe', origin, execute: async () => 'ok' }],
+        onActivity: (event) => activity.push(event),
+      })
+      await runPiTurn(request({ effectiveToolIds: [id] }), turnAdapters)
+      return activity.filter((event) => event.kind === 'tool').map((event) => event.label)
+    }
+    expect(await labels('notes_search', 'mcp')).toEqual(['Notes · Search', 'Notes · Search'])
+    expect(await labels(prefixed, 'builtin')).toEqual([prefixed, prefixed])
   })
 
   it('rejects a run whose required tool is unavailable before any model call', async () => {
@@ -250,7 +269,7 @@ describe('runPiTurn', () => {
       const conversation = createFileConversationStore(directory)
       let writes = 0
       const input = request({ thread: { callId: 'call-1', turn: 1 }, effectiveToolIds: ['external_write'] })
-      const tool: RuntimeTool = { id: 'external_write', name: 'Write', description: 'Writes once.', execute: async () => { writes += 1; return 'write-receipt-1' } }
+      const tool: RuntimeTool = { id: 'external_write', name: 'Write', description: 'Writes once.', replay: 'unsafe', origin: 'builtin', execute: async () => { writes += 1; return 'write-receipt-1' } }
       const first = await adapters([
         fauxAssistantMessage(fauxToolCall('external_write', {})),
         fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'Provider unavailable.' }),

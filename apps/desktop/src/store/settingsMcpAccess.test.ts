@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSettingsStore } from './settingsStore'
+import { createSettingsStore } from './settingsStore'
+import { createFakeSettingsRepository } from './fakeSettingsRepository'
 
-const disk = vi.hoisted(() => ({ set: vi.fn(async () => undefined), save: vi.fn(async () => undefined) }))
-vi.mock('@tauri-apps/plugin-store', () => ({ load: vi.fn(async () => disk) }))
+const repository = createFakeSettingsRepository()
+const useSettingsStore = createSettingsStore({ repository })
+const disk = { save: vi.spyOn(repository.file, 'save') }
 const initial = useSettingsStore.getState()
 const id = `mcp_l_${'a'.repeat(48)}`
 beforeEach(() => {

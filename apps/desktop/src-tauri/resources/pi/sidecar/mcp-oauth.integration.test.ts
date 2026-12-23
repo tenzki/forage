@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { mcpOAuthCredentialSchema } from '@forage/agent-runtime'
+import { mcpOAuthCredentialSchema } from '@forage/agent-contracts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const cleanup: Array<() => Promise<void>> = []

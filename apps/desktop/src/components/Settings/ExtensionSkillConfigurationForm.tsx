@@ -4,7 +4,7 @@ import type {
   ExtensionJsonValue,
   ExtensionSkillConfigurationField,
   ExtensionSkillConfigurationForm as ExtensionSkillConfigurationFormDefinition,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { SwitchFieldInput } from '../ui/SwitchFieldInput'
 import { Button } from '../ui/Button'
 import { Input, Select, Textarea } from '../ui/Field'

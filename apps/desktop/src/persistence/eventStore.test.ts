@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
-import { NativeEventRepository } from './eventStore'
+import { EVENTS_AFTER_PAGE_SIZE, NativeEventRepository } from './eventStore'
 
 describe('native event repository', () => {
   beforeEach(() => invoke.mockReset())
@@ -164,5 +164,16 @@ describe('native event repository', () => {
     })
 
     await expect(new NativeEventRepository().agentRun('run-1')).rejects.toThrow(/conversation turns/i)
+  })
+
+  it('reads later events in bounded pages until a short page', async () => {
+    const record = (localSequence: number) => ({ localSequence, id: `event-${localSequence}` })
+    const full = Array.from({ length: EVENTS_AFTER_PAGE_SIZE }, (_value, index) => record(index + 8))
+    invoke.mockResolvedValueOnce(full).mockResolvedValueOnce([record(EVENTS_AFTER_PAGE_SIZE + 8)])
+    const records = await new NativeEventRepository().eventsAfter('outline-1', 7)
+
+    expect(records).toHaveLength(EVENTS_AFTER_PAGE_SIZE + 1)
+    expect(invoke).toHaveBeenNthCalledWith(1, 'event_store_events_after', { outlineId: 'outline-1', localSequence: 7, limit: EVENTS_AFTER_PAGE_SIZE })
+    expect(invoke).toHaveBeenNthCalledWith(2, 'event_store_events_after', { outlineId: 'outline-1', localSequence: EVENTS_AFTER_PAGE_SIZE + 7, limit: EVENTS_AFTER_PAGE_SIZE })
   })
 })

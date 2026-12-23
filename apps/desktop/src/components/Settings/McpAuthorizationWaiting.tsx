@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { McpOAuthProgress } from '@forage/agent-runtime'
+import type { McpOAuthProgress } from '@forage/agent-contracts'
 import { copyMcpAuthorizationLink, openMcpAuthorizationBrowser } from '../../agent/mcpOAuthClient'
 import { Button } from '../ui/Button'
 import { LoaderCircle } from 'lucide-react'

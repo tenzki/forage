@@ -4,13 +4,15 @@
 //! must honour the pinned origin. The webview receives validated frames as
 //! `server:stream` Tauri events and never handles the credential itself.
 
-use crate::commands::NativeState;
-use crate::sync_commands::connection;
+use crate::commands::blocking;
+use crate::errors::CommandError;
+use crate::locks::lock;
+use crate::server_client::ServerClient;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::time::{interval, timeout, Instant};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
@@ -37,7 +39,7 @@ pub struct ServerStreamState {
 impl ServerStreamState {
     fn replace(&self, next: Option<tauri::async_runtime::JoinHandle<()>>) {
         let previous = {
-            let mut slot = self.task.lock().expect("stream task lock poisoned");
+            let mut slot = lock(&self.task);
             std::mem::replace(&mut *slot, next)
         };
         if let Some(handle) = previous {
@@ -52,13 +54,13 @@ pub async fn server_stream_connect(
     app: AppHandle,
     stream: State<'_, ServerStreamState>,
     after_revision: u64,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     // Fail fast on a misconfigured connection so the caller learns about it here
     // rather than through a silent retry loop.
-    {
-        let native = app.state::<NativeState>();
-        connection(&native)?;
-    }
+    blocking(&app, |native| {
+        ServerClient::connect(&native.http_client, &native.event_store).map(|_| ())
+    })
+    .await?;
     let handle = tauri::async_runtime::spawn(run_stream(app.clone(), after_revision));
     stream.replace(Some(handle));
     Ok(())
@@ -66,7 +68,7 @@ pub async fn server_stream_connect(
 
 /// Closes the outline stream. Safe to call when no stream is running.
 #[tauri::command]
-pub async fn server_stream_disconnect(stream: State<'_, ServerStreamState>) -> Result<(), String> {
+pub async fn server_stream_disconnect(stream: State<'_, ServerStreamState>) -> Result<(), CommandError> {
     stream.replace(None);
     Ok(())
 }
@@ -103,23 +105,27 @@ enum StreamExit {
 }
 
 async fn connect_once(app: &AppHandle, after_revision: u64) -> Result<(), StreamExit> {
-    let (endpoint, token, device_id) = {
-        let native = app.state::<NativeState>();
-        let (configuration, pinned, token) =
-            connection(&native).map_err(StreamExit::Dropped)?;
+    // The stored connection is read on the blocking pool, like every other
+    // store access made on behalf of the webview.
+    let (endpoint, token, device_id) = blocking(app, |native| {
+        let client = ServerClient::connect(&native.http_client, &native.event_store)
+            .map_err(|error| error.to_string())?;
         let path = format!(
             "/api/v1/outlines/{}/stream",
-            urlencoding(&configuration.outline_id)
+            urlencoding(client.outline_id())
         );
-        let endpoint = pinned
+        let endpoint = client
+            .pinned()
             .websocket_endpoint(&path)
-            .map_err(|error| StreamExit::Dropped(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         let device_id = native
             .event_store
             .get_or_create_identity("device_id", "device")
-            .map_err(|error| StreamExit::Dropped(error.to_string()))?;
-        (endpoint, token, device_id)
-    };
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((endpoint, client.token().to_string(), device_id))
+    })
+    .await
+    .map_err(|error| StreamExit::Dropped(error.message))?;
 
     let mut request = endpoint
         .as_str()

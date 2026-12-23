@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { extensionCatalogEntrySchema, extensionSourceConfigurationSchema } from '@forage/agent-runtime'
+import { extensionCatalogEntrySchema, extensionSourceConfigurationSchema } from '@forage/agent-contracts'
 import { validateForageExtensionEntry } from '@forage/extension-host'
 
 const MAX_INPUT = 1_000_000

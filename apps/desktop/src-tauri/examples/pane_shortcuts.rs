@@ -4,7 +4,7 @@ fn main() {
     use tauri::{LogicalPosition, LogicalSize, WebviewBuilder, WebviewUrl, WindowBuilder};
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
-    let app = tauri::Builder::default().manage(forage_lib::page_peek::PageRegistry::default()).setup(|app| {
+    let app = tauri::Builder::default().manage(forage_lib::page::peek::PageRegistry::default()).setup(|app| {
         println!("SHORTCUT_PROBE_SETUP");
         let window = WindowBuilder::new(app, "main").title("Forage shortcut verification").inner_size(900.0, 600.0).build()?;
         for (label, x) in [("main", 0.0)] {
@@ -16,8 +16,8 @@ fn main() {
             })?;
         }
         println!("SHORTCUT_PROBE_VIEWS_CREATED");
-        forage_lib::shortcuts_key::install(app.handle());
-        forage_lib::shortcuts_key::workspace_shortcuts_set_active(true, Some("fixture".into()));
+        forage_lib::page::shortcuts::install(app.handle());
+        forage_lib::page::shortcuts::WorkspaceShortcuts::of(app.handle()).set_active(true, Some("fixture".into()));
         let app = app.handle().clone();
         println!("SHORTCUT_PROBE_MONITOR_INSTALLED");
         tauri::async_runtime::spawn(async move {
@@ -39,50 +39,17 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "support/mod.rs"]
+mod support;
+#[cfg(target_os = "macos")]
 mod verification {
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{MainThreadMarker, NSError, NSPoint, NSString};
+    use crate::support::{javascript};
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
     use objc2_web_kit::WKWebView;
     use serde_json::{json, Value};
     use std::time::Duration;
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot;
-    async fn javascript(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
-        let view = app.get_webview(label).ok_or("Missing native page")?;
-        let script = format!("JSON.stringify({script})");
-        let (done, received) = oneshot::channel();
-        view.with_webview(move |platform| {
-            // Callback may only be called once, and never outlives its channel.
-            let done = std::cell::Cell::new(Some(done));
-            let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                let result = if !error.is_null() || value.is_null() {
-                    Err("WebKit JavaScript evaluation failed".to_string())
-                } else {
-                    // SAFETY: JSON.stringify returns an NSString through WebKit's
-                    // completion callback. This fixture never returns another type.
-                    let text = unsafe { &*value.cast::<NSString>() }.to_string();
-                    serde_json::from_str(&text).map_err(|error| error.to_string())
-                };
-                if let Some(done) = done.take() {
-                    let _ = done.send(result);
-                }
-            });
-            // SAFETY: with_webview runs on the main thread with a live WKWebView.
-            unsafe {
-                let web = &*platform.inner().cast::<WKWebView>();
-                web.evaluateJavaScript_completionHandler(
-                    &NSString::from_str(&script),
-                    Some(&callback),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), received)
-            .await
-            .map_err(|_| "JavaScript evaluation timed out".to_string())?
-            .map_err(|_| "JavaScript evaluation callback dropped".to_string())?
-    }
 
     async fn post(
         app: &AppHandle,
@@ -112,9 +79,9 @@ mod verification {
         Ok(())
     }
     pub async fn run(app: &AppHandle) -> Result<Vec<Value>, String> {
-        let id = forage_lib::page_peek::page_peek_create(app.clone(), "fixture".into()).await?;
+        let id = forage_lib::page::peek::page_peek_create(app.clone(), "fixture".into()).await?;
         let page = app
-            .state::<forage_lib::page_peek::PageRegistry>()
+            .state::<forage_lib::page::peek::PageRegistry>()
             .get(&id)?
             .label
             .clone();
@@ -124,11 +91,11 @@ mod verification {
             let web = &*platform.inner().cast::<WKWebView>();
             web.loadHTMLString_baseURL(&NSString::from_str(&format!(r#"<body data-page="{fixture}"><input id="input"><p tabindex="0" id="body">Native shortcut fixture</p>"#)), None);
         }).map_err(|e| e.to_string())?;
-        forage_lib::page_peek::page_peek_present(
+        forage_lib::page::peek::page_peek_present(
             app.clone(),
             id.clone(),
             1,
-            forage_lib::page_peek::PeekBounds {
+            forage_lib::page::peek::PeekBounds {
                 x: 450.0,
                 y: 0.0,
                 width: 450.0,

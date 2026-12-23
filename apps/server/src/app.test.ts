@@ -32,11 +32,13 @@ import { canonicalJson, parseEventEnvelope, sha256Hex } from '@forage/domain'
 import { Transform } from '@tiptap/pm/transform'
 import { InMemoryProviderCredentialStore, ServerCredentialService } from './credentialService'
 import { getProviderModels } from '@forage/pi-runtime'
+import { CaptureClassifier } from './services/captureClassifier'
+import { classifyRunFailure } from './serverRunner'
 
 const servers: Array<ReturnType<typeof buildServer>> = []
 const assetRoots: string[] = []
 
-async function testServer(options: { seed?: boolean; engine?: 'pi' | 'legacy' } = {}) {
+async function testServer(options: { seed?: boolean } = {}) {
   const repository = new InMemoryServerRepository({ instanceId: 'instance-test' })
   const bootstrap = await repository.bootstrapOwner('owner@test.invalid')
   const outlineId = 'outline_test'
@@ -58,7 +60,6 @@ async function testServer(options: { seed?: boolean; engine?: 'pi' | 'legacy' } 
   const app = buildServer({
     repository, credentialService, supportedAgentToolIds: ['web_read', 'youtube_transcript'],
     assetStorage: new FileSystemAssetStorage(assetRoot), logger: false,
-    agentEngine: options.engine,
   })
   servers.push(app)
   return { app, repository, outlineId, inboxId, ...bootstrap }
@@ -71,7 +72,7 @@ afterEach(async () => {
 
 describe('Forage server', () => {
   it.each(['anthropic', 'openrouter', 'opencode-go', 'openai'] as const)('admits an immutable %s compute snapshot and rejects conflicting or unavailable selections', async (provider) => {
-    const { app, repository, deviceToken, apiToken, outlineId, inboxId } = await testServer({ engine: 'pi' })
+    const { app, repository, deviceToken, apiToken, outlineId, inboxId } = await testServer()
     const headers = { authorization: `Bearer ${deviceToken}` }
     const prefix = `/api/v1/outlines/${outlineId}`
     const capabilities = await app.inject({ method: 'GET', url: `${prefix}/readiness`, headers })
@@ -259,7 +260,7 @@ describe('Forage server', () => {
       headers: { authorization: `Bearer ${deviceToken}` },
     })
     expect(readiness.statusCode).toBe(200)
-    expect(readiness.json().supportedProviders.map((entry: { provider: string }) => entry.provider)).toEqual(['openai', 'openai-codex'])
+    expect(readiness.json().supportedProviders.map((entry: { provider: string }) => entry.provider)).toEqual(['anthropic', 'openrouter', 'opencode-go', 'openai', 'openai-codex'])
     expect(readiness.json()).toMatchObject({
       connection: { ready: true },
       outlineSync: { ready: true, revision: 0 },
@@ -274,27 +275,6 @@ describe('Forage server', () => {
       payload: { text: 'Editing still works' },
     })
     expect(note.statusCode).toBe(201)
-  })
-
-  it('refuses provider writes whose runtime paths have not shipped', async () => {
-    const { app, repository, deviceToken, outlineId } = await testServer()
-    const headers = { authorization: `Bearer ${deviceToken}` }
-    for (const provider of ['anthropic', 'openrouter', 'opencode-go']) {
-      for (const path of ['api-key', 'import']) {
-        const response = await app.inject({
-          method: 'POST', url: `/api/v1/outlines/${outlineId}/agent-credentials/${path}`, headers,
-          payload: { provider, apiKey: 'sk-test-provider-secret-value' },
-        })
-        expect(response.json()).toMatchObject({ error: { code: 'capability_unavailable' } })
-        expect(response.body).not.toContain('sk-test-provider-secret-value')
-      }
-      const response = await app.inject({
-        method: 'PUT', url: `/api/v1/outlines/${outlineId}/compute-profile`, headers,
-        payload: { baseRevision: 0, profile: { version: 1, revision: 1, provider, modelId: 'model', credentialRef: 'credential-1' } },
-      })
-      expect(response.json()).toMatchObject({ error: { code: 'capability_unavailable' } })
-      expect(await repository.agentStore.currentComputeProfile(outlineId)).toBeNull()
-    }
   })
 
   it('publishes server configuration, enrolls credentials, and manages a manual run without exposing secrets', async () => {
@@ -559,12 +539,10 @@ describe('Forage server', () => {
     expect(checkpoint.statusCode).toBe(200)
   })
 
-  it('keeps an Inbox capture and admits nothing when the automation dispatcher fails', async () => {
+  it('keeps an Inbox capture, queues its classification, and admits nothing when the dispatcher keeps failing', async () => {
     const failures: unknown[] = []
     const repository = new InMemoryServerRepository({
-      instanceId: 'dispatcher-failure', credentialAvailable: async () => true,
-      dispatcherForAgent: async () => { throw new Error('provider unavailable') },
-      onAutomationError: (error) => failures.push(error),
+      instanceId: 'dispatcher-failure', credentialAvailable: async () => true, agentMaxAttempts: 2,
     })
     const bootstrap = await repository.bootstrapOwner('dispatcher@test.invalid')
     const outlineId = 'outline_dispatcher'
@@ -592,8 +570,25 @@ describe('Forage server', () => {
     const created = await repository.createNote(principal, 'capture', { text: 'https://example.com/post' })
     expect(created.replayed).toBe(false)
     expect(await repository.currentRevision(outlineId)).toBe(created.response.revision)
+    // The capture called no dispatcher; it only queued the job.
+    expect(failures).toHaveLength(0)
+    expect(await repository.agentStore.classification(outlineId, created.response.noteId)).toMatchObject({ status: 'queued' })
+
+    const classifier = new CaptureClassifier({
+      store: repository.agentStore, workerId: 'worker', classifyFailure: classifyRunFailure, maxBackoffMs: 0,
+      dispatcherForAgent: async () => { throw new Error('provider unavailable') },
+      onError: (error) => failures.push(error),
+    })
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const job = await repository.agentStore.claimNextClassification('worker', new Date(Date.now() + 60_000), 30_000)
+      if (job) await classifier.execute(job)
+    }
+    // Bounded: two attempts, then the job ends as failed with its reason, and no run exists.
+    expect(failures).toHaveLength(2)
+    expect(await repository.agentStore.classification(outlineId, created.response.noteId))
+      .toMatchObject({ status: 'failed', attemptCount: 2, errorCode: 'dependency_unavailable', errorDetail: 'provider unavailable' })
     expect(await repository.agentStore.listRuns(outlineId, 10)).toEqual([])
-    expect(failures).toHaveLength(1)
+    expect(await repository.currentRevision(outlineId)).toBe(created.response.revision)
   })
 
   it('atomically admits de-duplicated automation only for new canonical Inbox captures', async () => {

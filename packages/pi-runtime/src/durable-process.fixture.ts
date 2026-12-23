@@ -6,7 +6,9 @@ import { runPiTurn, RunSuspended } from './run-turn'
 import { scriptedModel } from './scripted-model.test-support'
 
 const [directory, scenario, phase] = process.argv.slice(2)
-const id = scenario === 'unsafe' ? 'http_write' : scenario === 'images' ? 'generate_image' : 'web_read'
+// The `declared-*` scenarios swap the familiar names, so recovery can only follow the declaration.
+const id = scenario === 'unsafe' || scenario === 'declared-safe' ? 'http_write' : scenario === 'images' ? 'generate_image' : 'web_read'
+const replay = scenario === 'unsafe' || scenario === 'declared-unsafe' || scenario === 'images' ? 'unsafe' as const : 'safe' as const
 const images = new Map<string, { src: string; prompt: string }>()
 const imageId = `img_${'a'.repeat(32)}`
 const suspension = new AbortController()
@@ -27,7 +29,7 @@ try {
     beforeRun: async () => { appendFileSync(join(directory, 'hooks'), 'start\n') },
     afterRun: async () => { appendFileSync(join(directory, 'hooks'), 'end\n') },
     conversation: createFileConversationStore(directory), images,
-    runtimeTools: [{ id, name: id, description: 'Fixture tool', execute: async () => {
+    runtimeTools: [{ id, name: id, description: 'Fixture tool', replay, origin: 'builtin', execute: async () => {
       appendFileSync(join(directory, 'effects'), 'effect\n')
       if (scenario !== 'completed' && scenario !== 'images' && scenario !== 'budget' && scenario !== 'suspend' && phase !== 'recover') {
         process.stdout.write('checkpoint\n')

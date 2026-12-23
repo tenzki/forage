@@ -6,18 +6,20 @@ import {
   isAbortError,
   untrustedSourceMaterialSchema,
   type RuntimeTool,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import type { VerifiedSources } from './sources'
 
 /**
  * Expose an environment `RuntimeTool` to Pi. Output is bounded before it reaches the
  * model, untrusted source material registers its canonical URL as a verified source,
- * and errors reach the model with credentials redacted.
+ * and errors reach the model with credentials redacted. Replay safety and origin are the
+ * provider's declaration; this adapter knows no tool by name.
  */
 export function adaptRuntimeTool(tool: RuntimeTool, sources: VerifiedSources): ToolDefinition {
   return defineTool({
     name: tool.id,
-    replay: ['web_search', 'web_fetch', 'web_read', 'x_read', 'youtube_transcript', 'search_outline'].includes(tool.id) ? 'safe' : 'unsafe',
+    replay: tool.replay,
+    origin: tool.origin,
     label: tool.name,
     description: tool.description,
     parameters: tool.inputSchema ? Type.Unsafe(tool.inputSchema) : Type.Object({}, { additionalProperties: true }),

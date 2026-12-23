@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { extensionSourceRequestSchema } from '@forage/agent-runtime'
+import { extensionSourceRequestSchema } from '@forage/agent-contracts'
 import { ExtensionConfigurationStore } from '../src/configuration'
 import {
   ExtensionPackageLifecycle,

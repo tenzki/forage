@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { ExtensionCatalog } from '@forage/agent-runtime'
+import type { ExtensionCatalog } from '@forage/agent-contracts'
 import { ExtensionConfigurationStore } from './configuration'
+import { isDirectory, isFile, isWithin, normalizePath } from './paths'
 
 const REMOVAL_MARKER = '.remove-pending'
 
@@ -109,23 +110,6 @@ function leaseDirectory(store: ExtensionConfigurationStore, installationId: stri
   return path.join(store.packagesPath, '.leases', installationId)
 }
 
-function isWithin(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
-}
-
-function normalizePath(value: string): string {
-  return value.split(path.sep).join('/')
-}
-
 async function canonicalExistingPath(value: string): Promise<string> {
   try { return normalizePath(await realpath(value)) } catch { return normalizePath(path.resolve(value)) }
-}
-
-async function isFile(value: string): Promise<boolean> {
-  try { return (await stat(value)).isFile() } catch { return false }
-}
-
-async function isDirectory(value: string): Promise<boolean> {
-  try { return (await stat(value)).isDirectory() } catch { return false }
 }

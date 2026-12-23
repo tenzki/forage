@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-import type { RunStatus, RunThread } from '@forage/agent-runtime'
+import { invoke } from '../native/invoke'
+import type { RunStatus, RunThread } from '@forage/agent-contracts'
 import type { ActivityEvent } from './activity'
 import { fromRuntimeEvent, runActivityLabel } from './activityCalls'
 import type { ServerInvocationIntent } from './serverExecutor'

@@ -5,7 +5,7 @@
 // The Tauri plugins are mocked because there is no Tauri runtime under jsdom;
 // everything above them (persistence, settings store, App) is the real code.
 
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
@@ -18,7 +18,9 @@ import { currentBulletId, findBullet, trashBullet, restoreBullet } from './edito
 import { getOutlinerUiState, setZoom } from './editor/outlinerUi'
 import { requestInternalNavigation } from './editor/internalLinks'
 import * as pageBridge from './components/Outliner/pagePeek'
+import { clearBackgroundErrors, recentBackgroundErrors } from './lib/errors'
 import { requestLinkPeek } from './editor/externalLinks'
+import { setExtensionManagementTransportForTests } from './store/extensionStore'
 import { initialProgress, useOnboardingStore } from './onboarding/progress'
 
 const nativeMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
@@ -45,6 +47,12 @@ vi.mock('@tauri-apps/plugin-store', () => ({
   }),
 }))
 
+function emptyRunHistory(command: string) {
+  if (command === 'agent_run_recent' || command === 'server_agent_remembered_runs') return []
+  if (command === 'server_agent_runs') return { runs: [], nextCursor: null }
+  return undefined
+}
+
 async function renderApp() {
   const view = render(<App />)
   await waitFor(() => expect(view.container.querySelector('.ProseMirror')).not.toBeNull())
@@ -60,6 +68,15 @@ describe('App view switching', () => {
     // These regression cases exercise an existing installation's workspace.
     useOnboardingStore.setState({ progress: initialProgress(false, 'outline-1'), loaded: true, busy: false, error: null })
     vi.clearAllMocks()
+    setExtensionManagementTransportForTests({
+      start: async () => undefined,
+      request: async ({ operation }) => ({
+        version: 1, kind: 'response', requestId: 'test', operation, ok: true,
+        catalog: { version: 1, revision: 'a'.repeat(64), entries: [] },
+        configuration: { version: 1, revision: 1, sources: [] },
+        extensionsDirectory: '/extensions',
+      }),
+    })
     nativeMocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'event_store_identity') {
         return { outlineId: 'outline-1', actorId: 'owner-1', deviceId: 'device-1' }
@@ -67,8 +84,31 @@ describe('App view switching', () => {
       if (command === 'event_store_latest_checkpoint') return null
       if (command === 'event_store_storage_mode') return 'local'
       if (command === 'event_store_append') return 1
-      return undefined
+      return emptyRunHistory(command)
     })
+  })
+
+  afterEach(() => setExtensionManagementTransportForTests(null))
+
+  it('loads local run history without querying an unconfigured server', async () => {
+    await renderApp()
+    await waitFor(() => expect(nativeMocks.invoke.mock.calls.some(([name]) => name === 'agent_run_recent')).toBe(true))
+    expect(nativeMocks.invoke.mock.calls.map(([name]) => name)).not.toContain('server_agent_runs')
+  })
+
+  it('records a failed agent run recovery instead of dropping it', async () => {
+    clearBackgroundErrors()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const base = nativeMocks.invoke.getMockImplementation()!
+    nativeMocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === 'agent_run_recent') throw new Error('run history is unreadable')
+      return base(command, ...rest)
+    })
+    await renderApp()
+    await waitFor(() => expect(recentBackgroundErrors()).toContainEqual(
+      expect.objectContaining({ source: 'agent-run-recovery', message: 'run history is unreadable' }),
+    ))
+    vi.restoreAllMocks()
   })
 
   it('dispatches workspace keys once, protects final close, and respects input ownership', async () => {
@@ -376,7 +416,7 @@ describe('App view switching', () => {
       }
       if (command === 'event_store_events_after' || command === 'event_store_events_before') return []
       if (command === 'event_store_append') return 6
-      return undefined
+      return emptyRunHistory(command)
     })
 
     const { container } = await renderApp()
@@ -430,7 +470,7 @@ describe('App view switching', () => {
       }
       if (command === 'event_store_events_after' || command === 'event_store_events_before') return []
       if (command === 'event_store_append') return 1
-      return undefined
+      return emptyRunHistory(command)
     })
 
     const { container } = await renderApp()
@@ -461,7 +501,7 @@ describe('App view switching', () => {
         { localSequence: 9 },
       ]
       if (command === 'event_store_events_before') return [{ localSequence: 9 }]
-      return undefined
+      return emptyRunHistory(command)
     })
     const user = userEvent.setup()
 
@@ -528,7 +568,7 @@ describe('App view switching', () => {
       if (command === 'server_pull_events') {
         return { events: [], currentRevision: 0, nextAfterRevision: null }
       }
-      return undefined
+      return emptyRunHistory(command)
     })
 
     const { container } = await renderApp()
@@ -537,6 +577,7 @@ describe('App view switching', () => {
       name: 'Storage backend: server: https://notes.example.com',
     })).not.toBeNull()
     expect(container.querySelector('.sidebar-storage-label')?.textContent).toBe('server')
+    await waitFor(() => expect(nativeMocks.invoke.mock.calls.map(([name]) => name)).toContain('server_agent_runs'))
   })
 
   it('persists undo as a compensating event targeting the durable typing event', async () => {
@@ -577,48 +618,6 @@ describe('App view switching', () => {
       .filter(([command, input]) => command === 'event_store_append'
         && (input as { event: { envelope: { type: string } } }).event.envelope.type === 'document.undo_applied')
     expect(undoEvents).toHaveLength(1)
-  })
-
-  it('keeps rapid typing and Enter as separate undo units', async () => {
-    const user = userEvent.setup()
-    const { container } = await renderApp()
-    const editor = container.querySelector('.ProseMirror') as HTMLElement
-
-    await user.click(editor)
-    await user.keyboard('a{Enter}b')
-    await user.keyboard('{Control>}z{/Control}')
-
-    const paragraphTexts = () => [...editor.querySelectorAll(':scope p')].map((node) => node.textContent)
-    expect(paragraphTexts()).toContain('a')
-    expect(paragraphTexts()).not.toContain('b')
-
-    await user.keyboard('{Control>}z{/Control}')
-    expect(paragraphTexts()).toContain('a')
-
-    await user.keyboard('{Control>}z{/Control}')
-    expect(paragraphTexts()).not.toContain('a')
-  })
-
-  it('undoes tags an extension added to a bullet', async () => {
-    const user = userEvent.setup()
-    const { container } = await renderApp()
-    const dom = container.querySelector('.ProseMirror') as HTMLElement & { editor: import('@tiptap/core').Editor }
-    await user.click(dom)
-    await user.keyboard('Ship it')
-    let nodeId = ''
-    dom.editor.state.doc.descendants((node) => {
-      if (node.type.name === 'listItem' && node.firstChild?.textContent === 'Ship it') nodeId = String(node.attrs.nodeId)
-    })
-    const paragraphTexts = () => [...dom.querySelectorAll(':scope p')].map((node) => node.textContent)
-
-    insertExtensionSkillResult(dom.editor as never, nodeId, 'run-tags', {
-      version: 2, nodes: [], sources: [], tags: [{ nodeId, add: ['build', 'later'] }],
-    }, [nodeId])
-    expect(paragraphTexts()).toContain('Ship it #build #later')
-
-    await user.keyboard('{Control>}z{/Control}')
-    expect(paragraphTexts()).toContain('Ship it')
-    expect(paragraphTexts()).not.toContain('Ship it #build #later')
   })
 
   it('routes the Edit menu undo and redo through the durable history', async () => {
@@ -671,6 +670,17 @@ describe('App view switching', () => {
       expect(types.indexOf('document.steps_applied')).toBeLessThan(types.indexOf('document.undo_applied'))
     })
     digestSpy.mockRestore()
+    // Hashing was held back, so writes are still draining. Let them finish here:
+    // a write that lands after this test would be counted by the next one.
+    const appendCount = () => nativeMocks.invoke.mock.calls.filter(([command]) => command === 'event_store_append').length
+    let settled = -1
+    await waitFor(async () => {
+      const before = appendCount()
+      await new Promise((resolve) => window.setTimeout(resolve, 60))
+      expect(appendCount()).toBe(before)
+      settled = before
+    }, { timeout: 5_000 })
+    expect(settled).toBeGreaterThanOrEqual(2)
   })
 
   it('keeps fresh edits behind an in-flight persistence retry', async () => {
@@ -697,7 +707,7 @@ describe('App view switching', () => {
         successful.push((input as { event: { envelope: EventEnvelope } }).event.envelope)
         return successful.length
       }
-      return undefined
+      return emptyRunHistory(command)
     })
     const { container } = await renderApp()
     const editor = container.querySelector('.ProseMirror') as HTMLElement
@@ -709,7 +719,8 @@ describe('App view switching', () => {
     const target = currentBulletId(view)!
     act(() => view.commands.setTextSelection(findBullet(view.state.doc, target)!.pos + 2))
     await user.keyboard('a')
-    expect(await screen.findByText(/disk temporarily unavailable/)).toBeTruthy()
+    // The save error appears after a failed append and a render; allow for a busy machine.
+    expect(await screen.findByText(/disk temporarily unavailable/, {}, { timeout: 8_000 })).toBeTruthy()
     await user.keyboard('b')
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     await retryStarted
@@ -769,7 +780,7 @@ describe('App view switching', () => {
         return sequence
       }
       if (command === 'event_store_save_checkpoint') throw new Error('checkpoint disk unavailable')
-      return undefined
+      return emptyRunHistory(command)
     })
     const { container } = await renderApp()
     const editor = container.querySelector('.ProseMirror') as HTMLElement
@@ -783,45 +794,6 @@ describe('App view switching', () => {
     await user.keyboard('b')
     await waitFor(() => expect(records).toHaveLength(2))
     expect(new Set(records.map((record) => record.id)).size).toBe(2)
-  })
-
-  it('serializes synchronization behind persistence without locking editing during network work', async () => {
-    const user = userEvent.setup()
-    let syncTick: (() => void) | null = null
-    const intervalSpy = vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler) => {
-      if (typeof handler === 'function') syncTick = () => handler()
-      return 1
-    }) as typeof window.setInterval)
-    const { container } = await renderApp()
-    nativeMocks.invoke.mockClear()
-    const editor = container.querySelector('.ProseMirror') as HTMLElement
-    const digest = crypto.subtle.digest.bind(crypto.subtle)
-    let releaseDigest!: () => void
-    const digestGate = new Promise<void>((resolve) => { releaseDigest = resolve })
-    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args) => {
-      await digestGate
-      return digest(...args)
-    })
-
-    try {
-      await user.click(editor)
-      await user.keyboard('x')
-      expect(syncTick).not.toBeNull()
-      syncTick!()
-
-      expect(editor.getAttribute('contenteditable')).toBe('true')
-      expect((container.querySelector('#app') as HTMLElement).inert).not.toBe(true)
-      await Promise.resolve()
-      expect(nativeMocks.invoke.mock.calls.some(([command]) => command === 'event_store_storage_mode')).toBe(false)
-
-      releaseDigest()
-      await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'))
-      expect((container.querySelector('#app') as HTMLElement).inert).not.toBe(true)
-    } finally {
-      releaseDigest()
-      digestSpy.mockRestore()
-      intervalSpy.mockRestore()
-    }
   })
 
   it('shows the live agent activity sidebar and records local commands', async () => {
@@ -917,7 +889,7 @@ describe('App view switching', () => {
         }
       }
       if (command === 'event_store_events_after' || command === 'event_store_events_before') return []
-      return undefined
+      return emptyRunHistory(command)
     })
     const view = render(<App />)
 

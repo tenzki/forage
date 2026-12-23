@@ -7,7 +7,7 @@ import {
   type ExtensionConfiguration,
   type LocalExtensionSnapshot,
   type LocalExtensionExecutorSnapshot,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 export class ExtensionSnapshotError extends Error {
   constructor(readonly code: 'unavailable_extension_revision' | 'stale_extension_revision', message: string) {

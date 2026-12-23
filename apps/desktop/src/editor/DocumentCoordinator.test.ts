@@ -9,6 +9,7 @@ import { getOutlinerUiState, setAgentActivity, setHideCompleted, setSearchQuery,
 import { showSkillContext } from './contextPreview'
 import { insertAiChildUnder, writeAiText } from '../agent/insertIntoEditor'
 import { setEditorMutationLocked } from './extensions'
+import { changeGroupMeta, originMeta, remoteMeta } from './transactionMeta'
 import type { Editor } from '@tiptap/core'
 import type { JsonValue } from '../types/tree'
 
@@ -154,12 +155,12 @@ describe('production canonical document coordination', () => {
     const { coordinator, a, b, insert, batches } = setup()
     const base = coordinator.revision
     const stale = b.state.tr.insertText('B', findBullet(b.state.doc, 'alpha')!.pos + 4)
-      .setMeta('forageOrigin', 'agent').setMeta('forageChangeGroup', 'run-1').setMeta('customDomainMetadata', { key: 'retained' })
+      .setMeta(originMeta.key, 'agent').setMeta(changeGroupMeta.key, 'run-1').setMeta('customDomainMetadata', { key: 'retained' })
     insert(a, 'A')
     expect(coordinator.dispatch('b', stale, base)).toBe(true)
     const root = batches[1][0] as typeof stale
-    expect(root.getMeta('forageOrigin')).toBe('agent')
-    expect(root.getMeta('forageChangeGroup')).toBe('run-1')
+    expect(originMeta.get(root)).toBe('agent')
+    expect(changeGroupMeta.get(root)).toBe('run-1')
     expect(root.getMeta('customDomainMetadata')).toEqual({ key: 'retained' })
     expect(a.state.doc.eq(b.state.doc)).toBe(true)
   })
@@ -234,7 +235,7 @@ describe('production canonical document coordination', () => {
     setZoom(b, 'beta')
     const node = findBullet(coordinator.editor.state.doc, 'alpha')!
     coordinator.editor.view.dispatch(coordinator.editor.state.tr.insertText('remote', node.pos + 2)
-      .setMeta('forageRemote', true).setMeta('preventUpdate', true).setMeta('addToHistory', false))
+      .setMeta(remoteMeta.key, true).setMeta('preventUpdate', true).setMeta('addToHistory', false))
     expect(events).toHaveLength(0)
     expect(a.state.doc.eq(b.state.doc)).toBe(true)
     expect(getOutlinerUiState(b).zoomId).toBe('beta')

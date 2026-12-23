@@ -1,9 +1,11 @@
 // User messages for server call errors.
 //
-// Native server commands reject with `code: message`. Replies to a server call can
+// Native server commands reject with a coded error that carries the server's own code. Replies to a server call can
 // be refused at admission (the call is busy, the turn was taken, the transcript is
 // too large or gone), and a reply can fail on the worker when its transcript is
 // unavailable. These map to messages that say what to do next.
+
+import { nativeError } from '../native/invoke'
 
 export const SERVER_CALL_MESSAGES = {
   call_busy: 'This call is still working on a reply. Wait for it to finish, then reply again.',
@@ -14,12 +16,9 @@ export const SERVER_CALL_MESSAGES = {
 
 type ServerCallErrorCode = keyof typeof SERVER_CALL_MESSAGES
 
-const NATIVE_ERROR = /^([a-z_]+): /u
-
-/** The error code of a rejected native server command, if it carried one. */
+/** The server's error code of a rejected native server command, if it relayed one. */
 export function serverErrorCode(error: unknown): string | null {
-  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return NATIVE_ERROR.exec(text)?.[1] ?? null
+  return nativeError(error).serverCode ?? null
 }
 
 /**

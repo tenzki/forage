@@ -22,12 +22,10 @@ import type { Editor } from '@tiptap/react'
 import { collectBullets, focusFirstChildOrCreate, selectBullet, type BulletEntry } from '../../editor/outlineModel'
 import {
   getOutlinerUiState,
-  OUTLINER_OPEN_SEARCH_EVENT,
-  OUTLINER_POINTER_DRAG_EVENT,
   setZoom,
-  type PointerDragEventDetail,
 } from '../../editor/outlinerUi'
-import { collectTags, OUTLINE_TAG_EVENT } from '../../editor/tags'
+import { collectTags } from '../../editor/tags'
+import { outlineEvents } from '../../editor/outlineEvents'
 import type { OutlineShortcut } from '../../types/tree'
 import { newNodeId } from '../../types/tree'
 import { ForageLockup, ForageMark } from '../ForageMark'
@@ -190,8 +188,7 @@ export function OutlinerSidebar({
   }
 
   useEffect(() => {
-    const handleDrag = (event: Event) => {
-      const detail = (event as CustomEvent<PointerDragEventDetail>).detail
+    return outlineEvents.on('pointerDrag', (detail) => {
       const rect = sidebarRef.current?.getBoundingClientRect()
       const inside = Boolean(rect
         && detail.clientX >= rect.left && detail.clientX <= rect.right
@@ -201,9 +198,7 @@ export function OutlinerSidebar({
         setDragOver(false)
         if (detail.phase === 'drop' && inside) add({ type: 'node', target: detail.nodeId })
       }
-    }
-    window.addEventListener(OUTLINER_POINTER_DRAG_EVENT, handleDrag)
-    return () => window.removeEventListener(OUTLINER_POINTER_DRAG_EVENT, handleDrag)
+    })
   }, [shortcuts])
 
   function remove(shortcut: OutlineShortcut) {
@@ -215,11 +210,9 @@ export function OutlinerSidebar({
     if (!editor) return
     onOpenOutline()
     if (shortcut.type === 'tag') {
-      window.dispatchEvent(new CustomEvent(OUTLINE_TAG_EVENT, { detail: { tag: shortcut.target, sourcePaneId: editorPaneId(editor) } }))
+      outlineEvents.emit('tag', { tag: shortcut.target, sourcePaneId: editorPaneId(editor) })
     } else if (shortcut.type === 'search') {
-      window.dispatchEvent(new CustomEvent(OUTLINER_OPEN_SEARCH_EVENT, {
-        detail: { query: shortcut.target, scopeId: shortcut.scopeId, sourcePaneId: editorPaneId(editor) },
-      }))
+      outlineEvents.emit('openSearch', { query: shortcut.target, scopeId: shortcut.scopeId, sourcePaneId: editorPaneId(editor) })
     } else if (entriesById.has(shortcut.target)) {
       setZoom(editor, shortcut.target)
       selectBullet(editor, shortcut.target)
@@ -241,9 +234,7 @@ export function OutlinerSidebar({
 
   function openSearch() {
     onOpenOutline()
-    window.dispatchEvent(new CustomEvent(OUTLINER_OPEN_SEARCH_EVENT, {
-      detail: { query: '', scopeId: null, sourcePaneId: editor ? editorPaneId(editor) : undefined },
-    }))
+    outlineEvents.emit('openSearch', { query: '', scopeId: null, sourcePaneId: editor ? editorPaneId(editor) : undefined })
   }
 
   function openDailyNotes() {

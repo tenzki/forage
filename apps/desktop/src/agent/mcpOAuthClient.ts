@@ -1,10 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
-import { resolveResource } from '@tauri-apps/api/path'
-import { Command, type Child } from '@tauri-apps/plugin-shell'
+import { invoke } from '../native/invoke'
+import { SidecarProcess } from '../native/sidecarProcess'
 import {
   MCP_OAUTH_TIMEOUT_MS, mcpOAuthCredentialSchema, mcpOAuthLeaseSchema, mcpOAuthProgressSchema, mcpConnectionSchema,
   type McpOAuthCredential, type McpOAuthLease, type McpOAuthProgress, type McpConnection, type McpServerConfig,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 const messages = {
   sign_in_required: 'MCP: Sign in again to use this server.', unsupported: 'MCP: This server does not support this public-client sign-in setup.',
@@ -19,10 +18,6 @@ type WorkerResult = { credential: McpOAuthCredential; connection?: McpConnection
 
 async function worker(payload: unknown, signal: AbortSignal, progress?: (value: McpOAuthProgress) => Promise<void>): Promise<WorkerResult> {
   signal.throwIfAborted()
-  const entry = await resolveResource('resources/pi/sidecar/dist/mcp-oauth.mjs')
-  const command = Command.create('node-sidecar', [entry])
-  let child: Child | undefined
-  let buffer = ''
   let settled = false
   let queue = Promise.resolve()
   let resolve!: (value: WorkerResult) => void
@@ -33,34 +28,34 @@ async function worker(payload: unknown, signal: AbortSignal, progress?: (value: 
   const abort = () => fail(new McpAuthorizationError('failed'))
   const timer = setTimeout(() => fail(new McpAuthorizationError('expired')), MCP_OAUTH_TIMEOUT_MS)
   signal.addEventListener('abort', abort, { once: true })
-  command.stdout.on('data', (chunk) => {
-    if (settled) return
-    buffer += chunk
-    if (buffer.length > 500_000) { fail(new McpAuthorizationError('failed')); return }
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) queue = queue.then(async () => {
-      if (settled || signal.aborted) return
-      const value = JSON.parse(line) as Record<string, unknown>
-      if (value.type === 'progress') { const { type: _type, ...body } = value; await progress?.(mcpOAuthProgressSchema.parse(body)); return }
-      if (value.type !== 'result' || typeof value.ok !== 'boolean') throw new McpAuthorizationError('failed')
-      if (!value.ok) { fail(new McpAuthorizationError(typeof value.reason === 'string' && Object.prototype.hasOwnProperty.call(messages, value.reason) ? value.reason as keyof typeof messages : 'failed')); return }
-      const parsed = { credential: mcpOAuthCredentialSchema.parse(value.credential), ...(value.connection ? { connection: mcpConnectionSchema.parse(value.connection) } : {}) }
-      settled = true
-      resolve(parsed)
-    }).catch(() => fail(new McpAuthorizationError('failed')))
-  })
-  command.on('error', () => fail(new McpAuthorizationError('failed')))
-  command.on('close', () => { void queue.then(() => { if (!settled) fail(new McpAuthorizationError('failed')) }) })
+  let process: SidecarProcess | undefined
   try {
-    child = await command.spawn()
+    process = await SidecarProcess.spawn({
+      entry: 'mcp-oauth',
+      label: 'MCP authorization',
+      maxLineCharacters: 500_000,
+      // Lines are handled one at a time: a progress callback must finish before the result is read.
+      onMessage: (message) => {
+        queue = queue.then(async () => {
+          if (settled || signal.aborted) return
+          const value = message as Record<string, unknown>
+          if (value.type === 'progress') { const { type: _type, ...body } = value; await progress?.(mcpOAuthProgressSchema.parse(body)); return }
+          if (value.type !== 'result' || typeof value.ok !== 'boolean') throw new McpAuthorizationError('failed')
+          if (!value.ok) { fail(new McpAuthorizationError(typeof value.reason === 'string' && Object.prototype.hasOwnProperty.call(messages, value.reason) ? value.reason as keyof typeof messages : 'failed')); return }
+          const parsed = { credential: mcpOAuthCredentialSchema.parse(value.credential), ...(value.connection ? { connection: mcpConnectionSchema.parse(value.connection) } : {}) }
+          settled = true
+          resolve(parsed)
+        }).catch(() => fail(new McpAuthorizationError('failed')))
+      },
+      onFailure: () => { void queue.then(() => fail(new McpAuthorizationError('failed'))) },
+    })
     signal.throwIfAborted()
-    await child.write(`${JSON.stringify(payload)}\n`)
+    await process.write(payload)
     return await result
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', abort)
-    await child?.kill().catch(() => undefined)
+    await process?.kill()
   }
 }
 

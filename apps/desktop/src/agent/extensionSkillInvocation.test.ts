@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { extensionExecutorOptions } from '../store/extensionStore'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import type { ExtensionCatalog, ExtensionConfiguration, ExtensionSkillDefinition } from '@forage/agent-runtime'
+import type { ExtensionCatalog, ExtensionConfiguration, ExtensionSkillDefinition } from '@forage/agent-contracts'
 import { BulletAttributes } from '../editor/extensions'
 import { InternalLink } from '../editor/internalLinks'
 import type { ExtensionExecutorBridge, PreparedExtensionExecutorAdmission } from './extensionExecutorClient'
@@ -77,7 +78,7 @@ describe('generic extension skill invocation', () => {
     }))
     const bridge: ExtensionExecutorBridge = { admit }
 
-    const prepared = await prepareExtensionSkillInvocation({
+    const prepared = await prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill, prompt: '', doc: instance.state.doc, invocationNodeId: 'invocation', catalog,
       localConfiguration: configuration, portableConfigurationRevision: 7, runId: 'run-one', bridge,
     })
@@ -99,9 +100,9 @@ describe('generic extension skill invocation', () => {
   it('fails unavailable and server execution before admission without desktop fallback', async () => {
     instance = editor()
     const bridge: ExtensionExecutorBridge = { admit: vi.fn() }
-    expect(() => selectedExtensionExecutor({ ...skill, executor: { extensionId: 'dev.example.missing', executorId: 'missing' } }, catalog)).toThrow(/not installed/i)
+    expect(() => selectedExtensionExecutor({ ...skill, executor: { extensionId: 'dev.example.missing', executorId: 'missing' } }, catalog, extensionExecutorOptions)).toThrow(/not installed/i)
     expect(() => assertExtensionExecutionLocation('server')).toThrow(/cannot run in server mode/i)
-    await expect(prepareExtensionSkillInvocation({
+    await expect(prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill: { ...skill, executor: { extensionId: 'dev.example.missing', executorId: 'missing' } },
       prompt: '', doc: instance.state.doc, invocationNodeId: 'invocation', catalog,
       localConfiguration: configuration, portableConfigurationRevision: 1, runId: 'run-two', bridge,
@@ -136,7 +137,7 @@ describe('generic extension skill invocation', () => {
       execute,
       release: vi.fn(async () => undefined),
     })) }
-    const prepared = await prepareExtensionSkillInvocation({
+    const prepared = await prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill, prompt: '', doc: instance.state.doc, invocationNodeId: 'invocation', catalog,
       localConfiguration: configuration, portableConfigurationRevision: 9, runId: 'run-retained', bridge,
     })

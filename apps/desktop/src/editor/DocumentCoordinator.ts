@@ -3,8 +3,9 @@ import { EditorState, Plugin, type Transaction } from '@tiptap/pm/state'
 import { Mapping } from '@tiptap/pm/transform'
 import { outlineExtensions } from './outlineExtensions'
 import { registerDocumentEditor } from './documentAccess'
-import { getOutlinerUiState, isSharedActivityTransaction, SHARED_ACTIVITY_META } from './outlinerUi'
-import { isStreamingTransaction, streamingDecorations, STREAMING_PROJECTION_META } from './agentStreamingText'
+import { getOutlinerUiState, isSharedActivityTransaction } from './outlinerUi'
+import { isStreamingTransaction, streamingDecorations } from './agentStreamingText'
+import { excludeFromHistory, paneIdMeta, projectionMeta, sharedActivityMeta, streamingProjectionMeta } from './transactionMeta'
 import type { JsonValue } from '../types/tree'
 import { EMPTY_DOC, normalizeOutlinerDoc } from './emptyDoc'
 
@@ -240,7 +241,7 @@ export class DocumentCoordinator {
       copyMetadata(input, root)
       if (input.storedMarksSet) root.setStoredMarks(input.storedMarks)
     } else if (!input.before.eq(this.editor.state.doc)) return false
-    if (id) root.setMeta('foragePaneId', id)
+    if (id) paneIdMeta.set(root, id)
     this.applied = false
     const previousSource = this.source
     this.source = id ? { id, input } : null
@@ -260,9 +261,9 @@ export class DocumentCoordinator {
       copyMetadata(source, transaction)
       if (source.scrolledIntoView) transaction.scrollIntoView()
     }
-    transaction.setMeta(SHARED_ACTIVITY_META, getOutlinerUiState(this.editor).agentActivity)
-      .setMeta(STREAMING_PROJECTION_META, streamingDecorations(this.editor))
-      .setMeta('forageProjection', true).setMeta('addToHistory', false)
+    sharedActivityMeta.set(transaction, getOutlinerUiState(this.editor).agentActivity)
+    streamingProjectionMeta.set(transaction, streamingDecorations(this.editor))
+    excludeFromHistory(projectionMeta.set(transaction, true))
     // Use the adapter's native dispatcher for TipTap UI notifications, never
     // the coordinator dispatch path or a persistence subscriber.
     pane.revision = this.revision

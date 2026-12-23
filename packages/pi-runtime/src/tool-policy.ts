@@ -1,4 +1,4 @@
-import { AgentRuntimeError } from '@forage/agent-runtime'
+import { AgentRuntimeError } from '@forage/agent-contracts'
 
 export interface NamedTool {
   name: string

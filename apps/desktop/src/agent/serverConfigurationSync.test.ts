@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PortableAgentConfiguration } from '@forage/agent-runtime'
+import type { PortableAgentConfiguration } from '@forage/agent-contracts'
 import { useSettingsStore } from '../store/settingsStore'
 import { buildServerAgentConfiguration } from './serverConfiguration'
 import { confirmedConfigurationMirror, type ConfigurationMirror } from './configurationMirror'

@@ -1,7 +1,8 @@
 import type { Editor } from '@tiptap/react'
 import { Step } from '@tiptap/pm/transform'
 import type { EventEnvelope } from '@forage/domain'
-import { COMPENSATION_META, type CapturedDocumentEvent } from './eventCapture'
+import type { CapturedDocumentEvent } from './eventCapture'
+import { compensationMeta, excludeFromHistory } from './transactionMeta'
 
 export type DocumentChangeEvent = Extract<EventEnvelope, {
   type: 'document.steps_applied' | 'document.undo_applied' | 'document.redo_applied'
@@ -165,8 +166,8 @@ function dispatchCompensation(
   } catch {
     return false
   }
-  transaction.setMeta('addToHistory', false)
-  transaction.setMeta(COMPENSATION_META, { type, targetEventIds: group.events.map((event) => event.id) })
+  excludeFromHistory(transaction)
+  compensationMeta.set(transaction, { type, targetEventIds: group.events.map((event) => event.id) })
   editor.view.dispatch(transaction)
   return true
 }

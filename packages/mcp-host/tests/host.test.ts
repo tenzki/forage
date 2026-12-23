@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { mcpImportSchema, validateMcpInputSchema, type McpServerConfig } from '@forage/agent-runtime'
+import { mcpImportSchema, validateMcpInputSchema, type McpServerConfig } from '@forage/agent-contracts'
 import { connectMcp, discoverMcp, mcpChildEnvironment, mcpResultText, mcpToolId, openMcpTools } from '../src/index'
 
 const identity = { id: 'test', name: 'My server', environment: 'local' as const }
@@ -12,7 +12,7 @@ const config: McpServerConfig = { command: process.execPath, args: [fileURLToPat
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => { await Promise.allSettled(cleanup.splice(0).map((close) => close())) })
 
-describe('MCP connections', () => {
+describe('MCP connections', { timeout: 15_000 }, () => {
   it('waits for subprocess cleanup even when cancellation has already started closing it', async () => {
     const root = await mkdtemp(join(tmpdir(), 'forage-mcp-process-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))

@@ -11,11 +11,10 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
-import { openUrl } from '@tauri-apps/plugin-opener'
-import { normalizedUrl } from '../components/Outliner/FormattingBubbleMenu'
+import { openUrl } from '../native/opener'
+import { normalizedUrl } from '../lib/url'
 import { editorPaneId } from './documentAccess'
-
-export const OUTLINE_LINK_PEEK_EVENT = 'outline:link-peek'
+import { outlineEvents } from './outlineEvents'
 
 const externalLinkPluginKey = new PluginKey('outlineExternalLinks')
 
@@ -38,7 +37,7 @@ export interface LinkPeekRequest {
 
 export function requestLinkPeek(href: string, sourceNodeId?: string | null, sourcePaneId?: string): void {
   const detail: LinkPeekRequest = { href, ...(sourceNodeId ? { sourceNodeId } : {}), ...(sourcePaneId ? { sourcePaneId } : {}) }
-  window.dispatchEvent(new CustomEvent(OUTLINE_LINK_PEEK_EVENT, { detail }))
+  outlineEvents.emit('linkPeek', detail)
 }
 
 /** The id of the bullet whose text contains `element`, if any. */

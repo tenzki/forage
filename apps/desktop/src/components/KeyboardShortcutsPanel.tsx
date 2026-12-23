@@ -4,9 +4,12 @@ import { Compass, Keyboard, ListTree, PencilLine, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { MotionPresenceState } from './ui/useMotionPresence'
 import { commandBinding, paneCommands } from '../workspace/commands'
+import { applicationCommands } from '../application/commands'
 import { Kbd } from './ui/Kbd'
 
 interface ShortcutItem {
+  /** Set for a shortcut read from a command table, so the row names the command it triggers. */
+  commandId?: string
   label: string
   keys: string[][]
   detail?: string
@@ -24,7 +27,7 @@ const IS_APPLE_PLATFORM = typeof navigator !== 'undefined'
 const PRIMARY_MODIFIER = IS_APPLE_PLATFORM ? '⌘' : 'Ctrl'
 
 const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  { title: 'Panes', description: 'Session workspace controls (provisional bindings).', icon: Compass, shortcuts: paneCommands.map(command => ({ label: command.label, keys: [commandBinding(command.id).split('+')] })) },
+  { title: 'Panes', description: 'Session workspace controls (provisional bindings).', icon: Compass, shortcuts: paneCommands.map(command => ({ commandId: command.id, label: command.label, keys: [commandBinding(command.id).split('+')] })) },
   {
     title: 'Navigate',
     description: 'Move around Forage without leaving the keyboard.',
@@ -33,10 +36,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: 'Search commands and bullets', keys: [[PRIMARY_MODIFIER, 'K']] },
       { label: 'Go back', keys: [[PRIMARY_MODIFIER, '[']] },
       { label: 'Go forward', keys: [[PRIMARY_MODIFIER, ']']] },
-      { label: 'Show or hide the outline sidebar', keys: [[PRIMARY_MODIFIER, '\\']] },
-      { label: 'Show or hide the activity sidebar', keys: [[PRIMARY_MODIFIER, '/']] },
-      { label: 'Open Settings', keys: [[PRIMARY_MODIFIER, ',']] },
-      { label: 'Open keyboard shortcuts', keys: [[PRIMARY_MODIFIER, '?']] },
+      ...applicationCommands.map((command) => ({ commandId: command.id, label: command.label, keys: [[PRIMARY_MODIFIER, command.keyLabel]] })),
       { label: 'Close the current panel or menu', keys: [['Esc']] },
     ],
   },
@@ -176,7 +176,7 @@ export function KeyboardShortcutsPanel({
                   </div>
                   <dl className="divide-y divide-neutral-100 px-4">
                     {shortcuts.map((shortcut) => (
-                      <div className="flex min-h-11 items-center justify-between gap-4 py-2.5" key={shortcut.label}>
+                      <div className="flex min-h-11 items-center justify-between gap-4 py-2.5" key={shortcut.label} data-command-id={shortcut.commandId}>
                         <div className="min-w-0">
                           <dt className="text-xs font-medium text-neutral-700">{shortcut.label}</dt>
                           {shortcut.detail && <dd className="mt-0.5 text-[10px] leading-4 text-neutral-400">{shortcut.detail}</dd>}

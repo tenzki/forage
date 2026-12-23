@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MODEL_PROVIDERS } from '@forage/agent-runtime'
+import { MODEL_PROVIDERS } from '@forage/agent-contracts'
 import { apiKeyEnrollmentRequestSchema, credentialImportRequestSchema, credentialMetadataSchema, serverReadinessSchema } from './agent'
 
 describe('provider protocol compatibility', () => {

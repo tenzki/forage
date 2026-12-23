@@ -1,12 +1,16 @@
 pub mod agent_sessions;
 pub mod assets;
+pub mod bootstrap;
 pub mod commands;
+pub mod errors;
+pub mod locks;
 pub mod mcp_oauth;
-pub mod page_peek;
+pub mod page;
 pub mod persistence;
+pub mod server_client;
 pub mod server_stream;
 pub mod server_transport;
-pub mod shortcuts_key;
+mod sidecar;
 pub mod sync_commands;
 
 // The privileged Rust boundary owns local durability and native integrations.
@@ -83,14 +87,15 @@ pub fn invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
         commands::local_credential_remove,
         commands::asset_ingest_data_url,
         commands::asset_read,
-        shortcuts_key::workspace_shortcuts_set_active,
-        shortcuts_key::workspace_focus,
-        page_peek::page_peek_create,
-        page_peek::page_peek_load,
-        page_peek::page_peek_present,
-        page_peek::page_peek_navigate,
-        page_peek::page_peek_snapshot,
-        page_peek::page_peek_close,
+        commands::asset_metadata,
+        page::shortcuts::workspace_shortcuts_set_active,
+        page::shortcuts::workspace_focus,
+        page::peek::page_peek_create,
+        page::peek::page_peek_load,
+        page::peek::page_peek_present,
+        page::peek::page_peek_navigate,
+        page::peek::page_peek_snapshot,
+        page::peek::page_peek_close,
         sync_commands::server_enroll,
         sync_commands::server_seed_outline,
         commands::event_store_mark_seeded,
@@ -138,31 +143,8 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             let app_data = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&app_data)?;
-            let event_store =
-                persistence::EventStore::open(app_data.join("outline-events.sqlite3"))?;
-            let asset_store = assets::AssetStore::new(app_data.join("assets"))?;
-            // Nothing runs yet, so every session file without a run row is an orphan.
-            let agent_sessions_dir = agent_sessions::directory(&app_data);
-            if let Err(error) = agent_sessions::prune_orphaned(&event_store, &agent_sessions_dir) {
-                eprintln!("failed to prune agent session files: {error}");
-            }
-            let http_client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(20))
-                .user_agent("Forage/0.1.0")
-                .build()?;
-            app.manage(commands::NativeState {
-                event_store,
-                asset_store,
-                agent_sessions_dir,
-                http_client,
-            });
-            app.manage(server_stream::ServerStreamState::default());
-            app.manage(mcp_oauth::McpOAuthState::default());
-            app.manage(page_peek::PageRegistry::default());
-            shortcuts_key::install(app.handle());
+            bootstrap::manage_native_state(app, &app_data)?;
+            page::shortcuts::install(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -182,7 +164,7 @@ pub fn run() {
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;
-                window.state::<page_peek::PageRegistry>().clear();
+                window.state::<page::peek::PageRegistry>().clear();
             }
         })
         .invoke_handler(invoke_handler)

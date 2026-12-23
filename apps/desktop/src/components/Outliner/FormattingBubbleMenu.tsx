@@ -14,17 +14,7 @@ import { BubbleMenu } from '@tiptap/react/menus'
 import { appendChildBullet, currentBulletId } from '../../editor/outlineModel'
 import { isExtensionSkill } from '../../agent/definitions'
 import { useSettingsStore } from '../../store/settingsStore'
-
-export function normalizedUrl(input: string): string {
-  const trimmed = input.trim()
-  if (!trimmed) throw new Error('Enter a link destination.')
-  const candidate = /^[a-z][a-z\d+.-]*:/iu.test(trimmed) ? trimmed : `https://${trimmed}`
-  const url = new URL(candidate)
-  if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) {
-    throw new Error('Links must use HTTP, HTTPS, or email.')
-  }
-  return url.toString()
-}
+import { normalizedUrl } from '../../lib/url'
 
 interface MarkButtonProps {
   label: string

@@ -1,12 +1,13 @@
 import { Extension, type Editor } from '@tiptap/core'
 import { editorPaneId } from './documentAccess'
+import { outlineEvents } from './outlineEvents'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { ReplaceStep } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
-export const OUTLINE_TAG_EVENT = 'outline:tag-click'
+export interface TagRequest { tag: string; sourcePaneId?: string }
 
 const tagPluginKey = new PluginKey('outlineTags')
 const tagTypingKey = new PluginKey<boolean>('outlineTagTyping')
@@ -149,9 +150,7 @@ export const TagDecorations = Extension.create({
             const tag = clickedTag(event)
             if (!tag) return false
             event.preventDefault()
-            window.dispatchEvent(new CustomEvent(OUTLINE_TAG_EVENT, {
-              detail: { tag, sourcePaneId: editorPaneId(this.editor) },
-            }))
+            outlineEvents.emit('tag', { tag, sourcePaneId: editorPaneId(this.editor) })
             return true
           },
         },

@@ -5,7 +5,7 @@ import {
   insertAgentResult,
   repairSystemNodes,
   type SerializedStep,
-} from '../../document/src'
+} from '@forage/document'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EventEnvelope } from './envelope'
 import { canonicalJson, sha256HexSync } from './checkpoint'

@@ -6,6 +6,7 @@ import { EditorView } from '@tiptap/pm/view'
 import { BulletAttributes } from '../extensions'
 import { captureDocumentEvent } from '../eventCapture'
 import { DocumentCoordinator } from './DocumentCoordinator'
+import { compensationMeta } from '../transactionMeta'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { cleanup.splice(0).reverse().forEach(fn => fn()) })
@@ -147,7 +148,7 @@ describe('two full-document view feasibility', () => {
     const transactions = [batch[0], ...batch[1]]
     const undo = b.state.tr
     for (const tr of transactions.reverse()) for (let i = tr.steps.length - 1; i >= 0; i--) undo.step(tr.steps[i].invert(tr.docs[i]))
-    undo.setMeta('forageCompensation', { type: 'document.undo_applied', targetEventIds: ['event'] })
+    undo.setMeta(compensationMeta.key, { type: 'document.undo_applied', targetEventIds: ['event'] })
     b.dispatch(undo)
     expect(coordinator.state.doc.eq(before)).toBe(true)
     expect(a.state.doc.eq(b.state.doc)).toBe(true)

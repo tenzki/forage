@@ -13,12 +13,12 @@ export const DEFAULT_CONVERSATION_BUDGET_BYTES = 2 * 1024 * 1024
  */
 export async function openCallConversation(
   store: Pick<AgentStore, 'conversationEntries'>,
-  run: Pick<AgentRunRecord, 'input'>,
+  run: Pick<AgentRunRecord, 'input' | 'outlineId'>,
   openStorage?: () => Promise<Storage>,
 ): Promise<RehydratedConversation | undefined> {
   const thread = run.input.thread
   if (!thread && !openStorage) return undefined
-  const committed = thread && thread.turn > 1 ? await store.conversationEntries(thread.callId, thread.turn) : []
+  const committed = thread && thread.turn > 1 ? await store.conversationEntries(run.outlineId, thread.callId, thread.turn) : []
   return createRehydratedConversation(committed, openStorage)
 }
 

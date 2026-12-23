@@ -1,5 +1,5 @@
-import { fetch } from '@tauri-apps/plugin-http'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { nativeFetch as fetch } from '../native/http'
+import { openUrl } from '../native/opener'
 
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const AUTH_BASE_URL = 'https://auth.openai.com'

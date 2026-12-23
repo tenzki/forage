@@ -24,11 +24,10 @@ import {
 } from './outlineModel'
 import { StableBulletAttributes } from '@forage/document'
 import {
-  SYSTEM_NODE_TRASH_META,
   preservesProtectedSystemNodes,
-  SYSTEM_TITLE_UPDATE_META,
   validateSystemNodeAction,
 } from './systemNodeGuards'
+import { remoteMeta, systemNodeTrashMeta, systemTitleUpdateMeta } from './transactionMeta'
 
 const idPluginKey = new PluginKey('bulletNodeIds')
 const mutationLockedEditors = new WeakSet<Editor>()
@@ -49,13 +48,13 @@ export const BulletAttributes = StableBulletAttributes.extend({
       new Plugin({
         key: idPluginKey,
         filterTransaction: (transaction, state) => {
-          if (mutationLockedEditors.has(editor) && transaction.getMeta('forageRemote') !== true) return false
-          if (!transaction.docChanged || transaction.getMeta('forageRemote') === true) return true
+          if (mutationLockedEditors.has(editor) && remoteMeta.get(transaction) !== true) return false
+          if (!transaction.docChanged || remoteMeta.get(transaction) === true) return true
           return preservesProtectedSystemNodes(
             state.doc,
             transaction.doc,
-            transaction.getMeta(SYSTEM_TITLE_UPDATE_META) as string | null | undefined,
-            transaction.getMeta(SYSTEM_NODE_TRASH_META) as string | null | undefined,
+            systemTitleUpdateMeta.get(transaction),
+            systemNodeTrashMeta.get(transaction),
           )
         },
         appendTransaction: (_transactions, _oldState, newState) => {

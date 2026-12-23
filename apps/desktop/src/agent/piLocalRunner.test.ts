@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { RunInput } from '@forage/agent-runtime'
+import type { RunInput } from '@forage/agent-contracts'
 import { createPiLocalRunner } from './piLocalRunner'
 
 function input(): RunInput {

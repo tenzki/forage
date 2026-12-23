@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { McpConnection } from '@forage/agent-runtime'
+import type { McpConnection } from '@forage/agent-contracts'
 import { useMcpStore } from '../../store/mcpStore'
 import { useSettingsStore } from '../../store/settingsStore'
 import { publishLocalAgentConfiguration } from '../../agent/serverConfigurationSync'

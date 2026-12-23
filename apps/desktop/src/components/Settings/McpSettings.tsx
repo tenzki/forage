@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { mcpConnectionAvailable, type McpConnection } from '@forage/agent-runtime'
+import { mcpConnectionAvailable, type McpConnection } from '@forage/agent-contracts'
 import { CheckCircle2, Plug, Plus } from 'lucide-react'
 import { useSettingsNavigation } from './settingsNavigation'
 import { SettingsBackLink } from './SettingsBackLink'

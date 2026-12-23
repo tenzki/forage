@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mcpServerConfigSchema } from '@forage/agent-runtime'
+import { mcpServerConfigSchema } from '@forage/agent-contracts'
 import { discoverMcp } from '@forage/mcp-host'
 import { discoverConfiguredMcp, resolveConfiguredMcp } from '@forage/mcp-host/discovery'
 import { scrubModelCredentialEnvironment } from './credential-env'

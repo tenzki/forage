@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
-import type { McpConnection } from '@forage/agent-runtime'
+import type { McpConnection } from '@forage/agent-contracts'
 import { McpSettings } from './McpSettings'
 import { McpConnectionForm } from './McpConnectionForm'
 import { McpToolAccess } from './McpToolAccess'

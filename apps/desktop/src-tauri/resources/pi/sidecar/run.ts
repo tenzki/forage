@@ -1,19 +1,20 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { PiSessionEvent, ModelRuntime } from '@forage/pi-runtime'
-import { AgentRuntimeError, isAbortError } from '@forage/agent-runtime'
+import type { EmittedOutline, PiSessionEvent, ModelRuntime } from '@forage/pi-runtime'
+import { AgentRuntimeError, isAbortError, type StructuredResult } from '@forage/agent-contracts'
 import { mcpSecretValues, openMcpTools, type McpAuthorization } from '@forage/mcp-host'
 import {
   ExtensionConfigurationStore,
+  ExtensionRunWorker,
   acquireManagedRevisionLeases,
   inventoryExtensions,
-  loadForageExtension,
   runExtensionEndHooks,
   runExtensionStartHooks,
   sanitizeExtensionText,
+  sanitizeExtensionValue,
   verifyLocalExtensionSnapshot,
-  type LoadedForageExtension,
+  type ExtensionRuntimeLog,
 } from '@forage/extension-host'
-import { conversationDirectory, createFileConversationStore, runPiTurn, RunSuspended } from '@forage/pi-runtime'
+import { conversationDirectory, createFileConversationStore, outlineHasImages, runPiTurn, RunSuspended, structuredResultFromOutline } from '@forage/pi-runtime'
 
 import {
   createCustomHttpTool,
@@ -24,6 +25,7 @@ import {
 } from './tools'
 import { decodePayload, turnRequest, type RunPayload } from './payload'
 import { adaptExtensionTools } from './extension-tools'
+import { sidecarExtensionRunWorkerOptions } from './executor-process'
 
 export interface RunCommandDependencies {
   modelRuntime: ModelRuntime
@@ -68,7 +70,7 @@ export async function runCommand(encodedPayload: string, dependencies: RunComman
 
     const toolSet = new Set(payload.enabledToolIds)
     const customToolConfigs = payload.customTools.filter((t) => toolSet.has(t.name))
-    const admittedExtensions = await loadAdmittedExtensions(payload, customToolConfigs.map((tool) => tool.name), knownSecrets)
+    const admittedExtensions = await openAdmittedExtensions(payload, customToolConfigs.map((tool) => tool.name), knownSecrets, signal)
     const extensions = admittedExtensions.extensions
     releaseExtensions = () => admittedExtensions.release()
     const extensionToolOwners = new Map(extensions.flatMap((extension) => (
@@ -79,16 +81,15 @@ export async function runCommand(encodedPayload: string, dependencies: RunComman
     )))
     const snapshottedExtensionTools = new Set(payload.extensionSnapshot?.sources.flatMap((source) => source.toolIds) ?? [])
     const authorizedExtensionTools = new Set([...toolSet].filter((toolId) => snapshottedExtensionTools.has(toolId)))
-    const emitLog = (entry: Parameters<NonNullable<Parameters<LoadedForageExtension['runStart']>[1]['onLog']>>[0]) => emit({
+    const emitLog = (entry: ExtensionRuntimeLog) => emit({
       type: 'extension_log',
       ...entry,
       message: sanitizeExtensionText(entry.message, knownSecrets),
-      ...(entry.data === undefined ? {} : { data: sanitizeLogData(entry.data, knownSecrets) }),
+      ...(entry.data === undefined ? {} : { data: sanitizeExtensionValue(entry.data, knownSecrets) }),
     })
     const extensionTools = adaptExtensionTools(extensions, authorizedExtensionTools, {
       images: generatedImages,
       signal,
-      secrets: payload.extensionSecrets,
       onProgress: (installationId, extensionId, toolId, progress) => emit({
         type: 'extension_progress', installationId, extensionId, toolName: toolId, progress,
       }),
@@ -152,7 +153,7 @@ export async function runCommand(encodedPayload: string, dependencies: RunComman
     }, { signal, suspendSignal: dependencies.suspendSignal })
 
     emit(outcome.type === 'outline'
-      ? { type: 'agent_settled', outcome: 'outline' }
+      ? { type: 'agent_settled', outcome: 'outline', ...settledResult(outcome.outline) }
       : { type: 'agent_settled', outcome: 'text', text: outcome.text })
   } catch (error) {
     if (error instanceof RunSuspended) return
@@ -184,11 +185,17 @@ function parseOutlineSnapshot(value: string | undefined): OutlineSnapshotNode[] 
   try { return JSON.parse(value) as OutlineSnapshotNode[] } catch { return [] }
 }
 
-async function loadAdmittedExtensions(
+/**
+ * Start one isolated worker per admitted extension and load its entry there. This process holds
+ * the model credential and every installation's secrets, so it never imports extension code: each
+ * worker is sent only the secrets its own manifest declares and stays warm until the run ends.
+ */
+async function openAdmittedExtensions(
   payload: RunPayload,
   customToolIds: string[],
   knownSecrets: readonly string[],
-): Promise<{ extensions: LoadedForageExtension[]; release: () => Promise<void> }> {
+  signal: AbortSignal,
+): Promise<{ extensions: ExtensionRunWorker[]; release: () => Promise<void> }> {
   if (!payload.extensionSnapshot) return { extensions: [], release: async () => undefined }
   const store = new ExtensionConfigurationStore({ root: process.env.FORAGE_CONFIGURATION_ROOT })
   const configuration = await store.read()
@@ -199,39 +206,43 @@ async function loadAdmittedExtensions(
   })
   verifyLocalExtensionSnapshot(payload.extensionSnapshot, catalog, configuration)
   const lease = await acquireManagedRevisionLeases(store.root, payload.extensionSnapshot, catalog)
-  const loaded: LoadedForageExtension[] = []
-  try {
-    for (const source of payload.extensionSnapshot.sources) {
-      const entry = catalog.entries.find((candidate) => candidate.source.installationId === source.installationId)
-      const configured = configuration.sources.find((candidate) => candidate.installationId === source.installationId)
-      if (!entry || !configured) throw new Error(`Admitted extension ${source.installationId} is unavailable.`)
-      for (const setting of entry.manifest?.contributes.settings ?? []) {
-        if (setting.type === 'secret' && setting.required && !payload.extensionSecrets[source.installationId]?.[setting.key]) {
-          throw new Error(`Required secret ${setting.key} is unavailable for extension ${source.extensionId}.`)
-        }
+  const workerOptions = sidecarExtensionRunWorkerOptions()
+  const opening = payload.extensionSnapshot.sources.map(async (source) => {
+    const entry = catalog.entries.find((candidate) => candidate.source.installationId === source.installationId)
+    const configured = configuration.sources.find((candidate) => candidate.installationId === source.installationId)
+    if (!entry || !configured) throw new Error(`Admitted extension ${source.installationId} is unavailable.`)
+    const secrets = payload.extensionSecrets[source.installationId] ?? {}
+    for (const setting of entry.manifest?.contributes.settings ?? []) {
+      if (setting.type === 'secret' && setting.required && !secrets[setting.key]) {
+        throw new Error(`Required secret ${setting.key} is unavailable for extension ${source.extensionId}.`)
       }
-      loaded.push(await loadForageExtension(entry, {
-        configuration: configured,
-        cacheKey: source.entryDigest,
-        stderr: (line) => process.stderr.write(`[forage-extension:${source.extensionId}] ${sanitizeExtensionText(
-          line,
-          knownSecrets.concat(Object.values(payload.extensionSecrets[source.installationId] ?? {})),
-        )}\n`),
-      }))
     }
-    return { extensions: loaded, release: () => lease.release() }
-  } catch (error) {
+    return ExtensionRunWorker.open(workerOptions, { entry, sourceConfiguration: configured }, secrets, {
+      signal,
+      onStderr: (line) => process.stderr.write(`[forage-extension:${source.extensionId}] ${sanitizeExtensionText(line, knownSecrets)}\n`),
+    })
+  })
+  const opened = await Promise.allSettled(opening)
+  const extensions = opened.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+  const release = async () => {
+    await Promise.allSettled(extensions.map((extension) => extension.close()))
     await lease.release()
-    throw error
   }
+  const failed = opened.find((result) => result.status === 'rejected')
+  if (failed) {
+    await release()
+    throw failed.reason
+  }
+  return { extensions, release }
 }
 
-function sanitizeLogData(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') return sanitizeExtensionText(value, secrets)
-  if (Array.isArray(value)) return value.slice(0, 1_000).map((item) => sanitizeLogData(item, secrets))
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).slice(0, 100)
-      .map(([key, item]) => [key, sanitizeLogData(item, secrets)]))
-  }
-  return value
+/**
+ * The validated structured result of a text-only outline, converted by the same function
+ * the server uses. Outlines with generated images carry local image data, which only the
+ * desktop can turn into assets, so they settle without a result and the desktop places
+ * them from the `emit_outline` tool result as before.
+ */
+function settledResult(outline: EmittedOutline): { result?: StructuredResult } {
+  if (outlineHasImages(outline.nodes)) return {}
+  return { result: structuredResultFromOutline(outline) }
 }

@@ -8,18 +8,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { discoverMcp } from '@forage/mcp-host'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ModelAdapter, RunInput, McpRunConnection } from '@forage/agent-runtime'
+import type { RunInput, McpRunConnection } from '@forage/agent-contracts'
 import {
   fauxAssistantMessage, fauxText, fauxToolCall, scriptedModel, type FauxResponseStep,
 } from '@forage/pi-runtime/test-support'
 import { requireBoundOutline, InMemoryServerRepository } from './repository'
 import { InMemoryProviderCredentialStore, ServerCredentialService, type ResolvedModelCredential } from './credentialService'
-import type { AgentEngine } from './config'
 import { FileSystemAssetStorage } from './assets'
 import { OpenAIImageAssetGenerator } from './imageGeneration'
 import { createServerPiModel } from './piExecutor'
 import { createServerToolRegistry } from './serverTools'
-import { ServerAgentRunner, ServerAgentWorker, type ServerAgentRunnerOptions } from './serverRunner'
+import { ServerAgentRunner, ServerAgentWorker, classifyRunFailure, type ServerAgentRunnerOptions } from './serverRunner'
+import { AgentStoreError, DomainError } from './errors'
 
 const keys = [{ version: 1, keyBase64: Buffer.alloc(32, 5).toString('base64') }]
 
@@ -63,12 +63,9 @@ type CredentialKind = ResolvedModelCredential['provider']
 
 interface FixtureOptions {
   mcpConnections?: McpRunConnection[]
-  engine?: AgentEngine
   targetParentId?: string
   credentialKind?: CredentialKind
-  /** The legacy engine's model. */
-  model?: ModelAdapter
-  /** The Pi engine's scripted model responses. */
+  /** The scripted model responses. */
   responses?: FauxResponseStep[]
   trigger?: 'manual' | 'inbox_automation'
   /** Tools the agent allows and the run may use. */
@@ -101,20 +98,18 @@ async function fixture(options: FixtureOptions = {}) {
   }
   const trigger = options.trigger ?? 'manual'
   await repository.agentStore.admitRun({ input, ownerId: bootstrap.ownerId, trigger, triggerIdentity: `${trigger}:1`, maxAttempts: 2 })
-  // The Pi engine builds the real model runtime for the credential, then answers from a script.
+  // The runner builds the real model runtime for the credential, then answers from a script.
   const models: Array<{ provider: string; id: string }> = []
   const runner = new ServerAgentRunner({
     mcpConnections: options.mcpConnections,
     repository, credentials, tools: options.tools?.(repository) ?? [], workerId: 'worker', leaseMs: 30_000,
-    engine: options.engine ?? 'pi',
     piModelFactory: async (credential, run) => {
       const { model } = await createServerPiModel(credential, run.input.agent.modelId)
       models.push({ provider: model.provider, id: model.id })
       return scriptedModel(options.responses ?? [])
     },
-    ...(options.model ? { modelFactory: () => options.model! } : {}),
   })
-  return { repository, runner, bootstrap, models }
+  return { repository, runner, bootstrap, models, credentials }
 }
 
 function emitOutline(nodes: unknown[], sources: Array<{ url: string; label: string }> = []) {
@@ -140,7 +135,7 @@ describe('backend MCP execution', () => {
     expect(claimed?.maxAttempts).toBe(1)
     await runner.execute(claimed!)
     expect(await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')).toMatchObject({ status: 'completed', attemptCount: 1 })
-    expect(await repository.agentStore.output('run-1')).toMatchObject({ result: { nodes: [{ text: 'Backend MCP worked' }] } })
+    expect(await repository.agentStore.output(bootstrap.outlineId, 'run-1')).toMatchObject({ result: { nodes: [{ text: 'Backend MCP worked' }] } })
   })
 })
 
@@ -155,7 +150,7 @@ describe.each(['openai', 'openai-codex'] as const)('server agent runner on Pi wi
     expect(models).toEqual([{ provider: credentialKind, id: credentialKind === 'openai-codex' ? 'gpt-5.5' : 'gpt-5' }])
     const run = await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')
     expect(run).toMatchObject({ status: 'completed', result: { firstRevision: 1, lastRevision: 1 } })
-    expect(await repository.agentStore.output('run-1')).toMatchObject({
+    expect(await repository.agentStore.output(bootstrap.outlineId, 'run-1')).toMatchObject({
       result: { nodes: [{ type: 'text', text: 'Result', children: [{ type: 'text', text: 'Child' }] }], sources: [] },
     })
     const events = await repository.eventsAfter(bootstrap.outlineId, 0, 10)
@@ -185,7 +180,7 @@ describe.each(['openai', 'openai-codex'] as const)('server agent runner on Pi wi
     await runner.execute((await repository.agentStore.claimNext('worker', new Date(), 30_000))!)
     const run = await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')
     expect(run).toMatchObject({ status: 'failed', errorCode: 'authentication_required' })
-    const { events } = await repository.agentStore.activity('run-1', 0, 100)
+    const { events } = await repository.agentStore.activity(bootstrap.outlineId, 'run-1', 0, 100)
     expect(events.at(-1)).toMatchObject({ phase: 'error', label: 'authentication required' })
     expect(JSON.stringify(events)).not.toContain('sk-a-very-long')
   })
@@ -209,7 +204,7 @@ describe.each(['openai', 'openai-codex'] as const)('server agent runner on Pi wi
     expect(await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')).toMatchObject({
       status: 'completed_unplaced', placementError: 'target_missing', result: null,
     })
-    expect(await repository.agentStore.output('run-1')).toMatchObject({
+    expect(await repository.agentStore.output(bootstrap.outlineId, 'run-1')).toMatchObject({
       result: { nodes: [{ text: 'Recovered result', children: [{ text: 'Complete child' }] }] },
     })
 
@@ -264,57 +259,6 @@ describe('server agent runner image results', () => {
   })
 })
 
-describe('server agent runner on the legacy engine', () => {
-  it('runs a claimed immutable snapshot and commits agent-origin output exactly once', async () => {
-    const model: ModelAdapter = { invoke: vi.fn(async () => ({ type: 'structured_result' as const, result: {
-      version: 1, nodes: [{ type: 'text', text: 'Result', children: [{ type: 'text', text: 'Child' }] }],
-      sources: [{ url: 'https://example.com', label: 'Example' }],
-    } })) }
-    const { repository, runner, bootstrap } = await fixture({ engine: 'legacy', model })
-    const claimed = await repository.agentStore.claimNext('worker', new Date(), 30_000)
-    await runner.execute(claimed!)
-    const run = await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')
-    expect(run).toMatchObject({ status: 'completed', result: { firstRevision: 1, lastRevision: 1 } })
-    const events = await repository.eventsAfter(bootstrap.outlineId, 0, 10)
-    expect(events).toHaveLength(1)
-    expect(events[0]?.type).toBe('agent.result_committed')
-    expect(events.every((event) => event.origin === 'agent' && event.agentProvenance?.runId === 'run-1')).toBe(true)
-    await expect(repository.commitAgentResult('run-1', 'worker', {
-      version: 1, nodes: [{ type: 'text', text: 'Result' }], sources: [],
-    })).rejects.toThrow(/lease|requested|resource|different persisted output/i)
-  })
-
-  it('persists classified failures and retry availability', async () => {
-    const model: ModelAdapter = { invoke: vi.fn(async () => { throw new Error('temporary outage') }) }
-    const { repository, runner, bootstrap } = await fixture({ engine: 'legacy', model })
-    const claimed = await repository.agentStore.claimNext('worker', new Date(), 30_000)
-    await runner.execute(claimed!)
-    expect(await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')).toMatchObject({
-      status: 'retry_wait', errorCode: 'dependency_unavailable', attemptCount: 1,
-    })
-  })
-
-  it('retains completed output when placement is unavailable and places it exactly once later', async () => {
-    const model: ModelAdapter = { invoke: vi.fn(async () => ({ type: 'structured_result' as const, result: {
-      version: 1, nodes: [{ type: 'text', text: 'Recovered result', children: [{ type: 'text', text: 'Complete child' }] }], sources: [],
-    } })) }
-    const { repository, runner, bootstrap } = await fixture({ engine: 'legacy', model, targetParentId: 'note_deleted' })
-    await runner.execute((await repository.agentStore.claimNext('worker', new Date(), 30_000))!)
-    expect(await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')).toMatchObject({
-      status: 'completed_unplaced', placementError: 'target_missing', result: null,
-    })
-    expect(await repository.agentStore.output('run-1')).toMatchObject({
-      result: { nodes: [{ text: 'Recovered result', children: [{ text: 'Complete child' }] }] },
-    })
-
-    const principal = requireBoundOutline(await repository.authenticate(bootstrap.deviceToken, 'agents:execute'))
-    const placed = await repository.placeAgentResult(principal, 'run-1', bootstrap.inboxId)
-    expect(placed).toMatchObject({ firstRevision: 1, lastRevision: 1 })
-    await expect(repository.placeAgentResult(principal, 'run-1', bootstrap.inboxId)).resolves.toEqual(placed)
-    expect((await repository.eventsAfter(bootstrap.outlineId, 0, 10)).filter((event) => event.type === 'agent.result_committed')).toHaveLength(1)
-  })
-})
-
 describe('server agent worker', () => {
   it('reports a run execution that rejects instead of leaving the rejection unhandled', async () => {
     const run = { id: 'run-rejected' }
@@ -348,5 +292,29 @@ describe('server agent worker', () => {
       await vi.runAllTimersAsync()
       vi.useRealTimers()
     }
+  })
+  it('does not retry a commit that lost its lease as a dependency failure', async () => {
+    const { repository, credentials, bootstrap } = await fixture()
+    const fail = vi.spyOn(repository.agentStore, 'fail')
+    const runner = new ServerAgentRunner({
+      repository: {
+        agentStore: repository.agentStore,
+        commitAgentResult: async () => { throw new DomainError('lease_lost', 'Run lease was lost.') },
+      },
+      credentials, tools: [], workerId: 'worker', leaseMs: 30_000,
+      piModelFactory: async () => scriptedModel([emitOutline([{ text: 'Too late' }])]),
+    })
+    await runner.execute((await repository.agentStore.claimNext('worker', new Date(), 30_000))!)
+
+    // The run is left exactly as claimed for whichever worker now owns it: no failure, no backoff, no error activity.
+    expect(fail).not.toHaveBeenCalled()
+    expect(await repository.agentStore.getRun(bootstrap.outlineId, 'run-1')).toMatchObject({ status: 'running', errorCode: null, attemptCount: 1 })
+    const { events } = await repository.agentStore.activity(bootstrap.outlineId, 'run-1', 0, 100)
+    expect(events.filter((event) => event.kind === 'error')).toEqual([])
+
+    expect(classifyRunFailure(new DomainError('lease_lost', 'Run lease was lost.'))).toMatchObject({ code: 'lease_lost', retryable: false })
+    expect(classifyRunFailure(new AgentStoreError('lease_lost', 'Worker no longer owns the run lease.'))).toMatchObject({ code: 'lease_lost', retryable: false })
+    expect(classifyRunFailure(new DomainError('run_cancelled', 'Run cancellation was requested.'))).toMatchObject({ code: 'run_cancelled', retryable: false })
+    expect(classifyRunFailure(new Error('socket hang up'))).toMatchObject({ code: 'dependency_unavailable', retryable: true })
   })
 })

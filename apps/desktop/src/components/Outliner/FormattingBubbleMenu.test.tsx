@@ -3,7 +3,8 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { FormattingBubbleMenu, normalizedUrl } from './FormattingBubbleMenu'
+import { FormattingBubbleMenu } from './FormattingBubbleMenu'
+import { normalizedUrl } from '../../lib/url'
 
 describe('formatting bubble menu', () => {
   let editor: Editor | null = null

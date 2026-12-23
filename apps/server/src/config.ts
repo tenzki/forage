@@ -12,7 +12,6 @@ const environmentSchema = z.object({
   FORAGE_AGENT_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
   FORAGE_AGENT_LEASE_SECONDS: z.coerce.number().int().min(15).max(900).default(60),
   FORAGE_AGENT_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(3),
-  FORAGE_AGENT_ENGINE: z.enum(['pi', 'legacy'], { error: 'FORAGE_AGENT_ENGINE must be pi or legacy.' }).default('pi'),
   FORAGE_AGENT_MAX_BACKOFF_SECONDS: z.coerce.number().int().min(1).max(86_400).default(300),
   FORAGE_AGENT_CONVERSATION_MAX_BYTES: z.coerce.number().int().min(64 * 1024).max(64 * 1024 * 1024).default(2 * 1024 * 1024),
   FORAGE_AGENT_CONVERSATION_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),
@@ -28,9 +27,6 @@ const environmentSchema = z.object({
 }).passthrough()
 
 export interface AgentEncryptionKey { version: number; keyBase64: string }
-
-/** `pi` runs the shared Pi agent loop; `legacy` keeps the previous loop for one release as a rollback path. */
-export type AgentEngine = 'pi' | 'legacy'
 
 /** The Pi Durable the server runs agents on requires this Node.js version. */
 export const MINIMUM_NODE_VERSION = '22.19.0'
@@ -54,7 +50,6 @@ export interface ServerConfig {
   host: string
   port: number
   agent: {
-    engine: AgentEngine
     /** Call transcripts: a reply to a call over `maxBytes` is refused; finished calls older than `maxAgeDays` are deleted. */
     conversations: { maxBytes: number; maxAgeDays: number }
     worker: { concurrency: number; pollMs: number; leaseSeconds: number; maxAttempts: number; maxBackoffSeconds: number }
@@ -78,7 +73,20 @@ function encryptionKey(value: string): AgentEncryptionKey {
   return { version, keyBase64 }
 }
 
+/**
+ * `FORAGE_AGENT_ENGINE` used to select between the shared Pi turn and a `legacy` loop. Only the Pi
+ * turn remains, so the variable is no longer a choice: `pi` is tolerated, anything else stops startup.
+ */
+function assertNoRemovedAgentEngine(value: string | undefined): void {
+  if (value === undefined || value === 'pi') return
+  if (value === 'legacy') {
+    throw new Error('FORAGE_AGENT_ENGINE=legacy is no longer supported: the legacy agent engine was removed and every run uses the Pi engine. Unset FORAGE_AGENT_ENGINE.')
+  }
+  throw new Error('FORAGE_AGENT_ENGINE is no longer a setting: every run uses the Pi engine. Unset FORAGE_AGENT_ENGINE.')
+}
+
 export function loadServerConfig(environment: Record<string, string | undefined>): ServerConfig {
+  assertNoRemovedAgentEngine(environment.FORAGE_AGENT_ENGINE)
   const value = environmentSchema.parse(environment)
   const encryptionKeys = [value.FORAGE_AGENT_ENCRYPTION_KEY, ...(value.FORAGE_AGENT_PREVIOUS_ENCRYPTION_KEYS?.split(',') ?? [])]
     .filter((candidate): candidate is string => Boolean(candidate))
@@ -96,7 +104,6 @@ export function loadServerConfig(environment: Record<string, string | undefined>
     host: value.FORAGE_HOST,
     port: value.FORAGE_PORT,
     agent: {
-      engine: value.FORAGE_AGENT_ENGINE,
       conversations: {
         maxBytes: value.FORAGE_AGENT_CONVERSATION_MAX_BYTES,
         maxAgeDays: value.FORAGE_AGENT_CONVERSATION_MAX_AGE_DAYS,
@@ -133,7 +140,6 @@ export function publicConfigForLogging(config: ServerConfig): string {
     host: config.host,
     port: config.port,
     database: `${database.protocol}//${database.hostname}:${database.port || '5432'}${database.pathname}`,
-    agentEngine: config.agent.engine,
     conversationMaxBytes: config.agent.conversations.maxBytes,
     conversationMaxAgeDays: config.agent.conversations.maxAgeDays,
     workerConcurrency: config.agent.worker.concurrency,

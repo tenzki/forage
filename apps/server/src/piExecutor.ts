@@ -2,28 +2,23 @@ import { randomUUID } from 'node:crypto'
 import {
   AgentRuntimeError,
   MAX_ANSWER_CHARS,
-  parseStructuredResult,
-  requireStructuredResultV1,
   type ActivityEvent,
   type LocalAnswerResult,
   type LocalRunResult,
   type RunInput,
   type RuntimeTool,
-  type StructuredResult,
-  type StructuredResultNode,
   type UntrustedSourceMaterial,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import {
   CONVERSATION_UNAVAILABLE,
   createAuthenticatedModelRuntime,
   ModelProviderError,
   resolveModel,
   runPiTurn,
+  structuredResultFromOutline,
   turnRequestFromRunInput,
   type ConversationStore,
-  type EmittedOutline,
   type ImageReferences,
-  type MaterializedOutline,
   type ModelAuth,
   type OutlineImage,
   type PiTurnAdapters,
@@ -151,29 +146,7 @@ function answerResult(text: string): LocalAnswerResult {
   }
 }
 
-/** The committed result for an emitted outline; image nodes reference their server asset. */
-export function structuredResultFromOutline(outline: EmittedOutline): StructuredResult {
-  try {
-    return requireStructuredResultV1(parseStructuredResult({
-      version: 1,
-      nodes: outline.nodes.map(resultNode),
-      sources: outline.sources,
-    }))
-  } catch {
-    throw new AgentRuntimeError('invalid_output', 'The emitted outline is not a valid structured result.')
-  }
-}
-
-function resultNode(node: MaterializedOutline): StructuredResultNode {
-  if ('type' in node) return { type: 'image', assetId: node.image.src, alt: node.image.alt }
-  return {
-    type: 'text',
-    text: node.text,
-    ...(node.children?.length ? { children: node.children.map(resultNode) } : {}),
-  }
-}
-
-/** Map a provider failure to the failure codes the legacy model adapter used. */
+/** Map a provider failure to the server's stable run failure codes. */
 function providerFailure(error: unknown): unknown {
   if (error instanceof Error && !(error instanceof AgentRuntimeError) && error.message === CONVERSATION_UNAVAILABLE) {
     return new AgentRuntimeError('conversation_unavailable', CONVERSATION_UNAVAILABLE)

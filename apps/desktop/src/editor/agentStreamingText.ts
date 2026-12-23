@@ -1,6 +1,7 @@
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { excludeFromHistory, streamingProjectionMeta, transientMeta } from './transactionMeta'
 
 export interface StreamingTextRange {
   from: number
@@ -8,7 +9,6 @@ export interface StreamingTextRange {
   delayMs?: number
 }
 
-export const STREAMING_PROJECTION_META = 'forageStreamingProjection'
 export function streamingDecorations(editor: Editor): DecorationSet {
   return streamingTextKey.getState(editor.state) ?? DecorationSet.empty
 }
@@ -27,7 +27,7 @@ export const AgentStreamingText = Extension.create({
       state: {
         init: () => DecorationSet.empty,
         apply: (transaction, current) => {
-          const snapshot = transaction.getMeta(STREAMING_PROJECTION_META) as DecorationSet | undefined
+          const snapshot = streamingProjectionMeta.get(transaction)
           if (snapshot) return snapshot
           const ranges = transaction.getMeta(streamingTextKey) as StreamingTextRange[] | undefined
           if (ranges) {
@@ -50,10 +50,7 @@ export const AgentStreamingText = Extension.create({
 
 export function showStreamingText(editor: Editor, ranges: StreamingTextRange[]): void {
   if (editor.isDestroyed) return
-  editor.view.dispatch(editor.state.tr
-    .setMeta(streamingTextKey, ranges)
-    .setMeta('addToHistory', false)
-    .setMeta('forageTransient', true))
+  editor.view.dispatch(transientMeta.set(excludeFromHistory(editor.state.tr.setMeta(streamingTextKey, ranges)), true))
 }
 
 export function clearStreamingText(editor: Editor): void {

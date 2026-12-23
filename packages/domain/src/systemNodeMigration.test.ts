@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createOutlineSchema } from '../../document/src'
+import { createOutlineSchema } from '@forage/document'
 import { buildDocumentRepairEvent, buildSystemNodeRepairEvent } from './systemNodeMigration'
 import { createInitialOutlineState, reduceOutlineEvent } from './reducer'
 

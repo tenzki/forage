@@ -124,4 +124,40 @@ describe('server credential service', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     expect((await service.metadata(id, 'owner', 'outline')).status).toBe('authentication_required')
   })
+  it('fails a hanging token endpoint at its deadline and releases the credential lock', async () => {
+    const store = new InMemoryProviderCredentialStore()
+    const signals: AbortSignal[] = []
+    // An endpoint that accepts the connection and never answers.
+    const hangingFetch = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal
+      if (!signal) return
+      signals.push(signal)
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })) as unknown as typeof fetch
+    const service = new ServerCredentialService(store, { encryptionKeys, oauth, fetch: hangingFetch, requestTimeoutMs: 40 })
+    const credential = await service.importCodexCredential('owner', 'outline', {
+      accessToken: 'expired-access', refreshToken: 'refresh', accountId: 'account', expiresAt: new Date(Date.now() - 1_000).toISOString(),
+    })
+
+    const started = Date.now()
+    await expect(service.resolve(credential.id, 'owner', 'outline')).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(true)
+
+    // The lock is free again: the next caller reaches the endpoint instead of queueing behind a dead request,
+    // and the stored credential was not downgraded by a failure that proves nothing about it.
+    await expect(service.resolve(credential.id, 'owner', 'outline')).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(signals).toHaveLength(2)
+    expect((await service.metadata(credential.id, 'owner', 'outline')).status).toBe('connected')
+
+    // Starting and polling device authorization carry the same deadline.
+    await expect(service.startDeviceAuthorization('owner', 'outline')).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(signals).toHaveLength(3)
+  })
+
+  it('reports a provider credential that does not exist as unavailable, not as a failed login', async () => {
+    const service = new ServerCredentialService(new InMemoryProviderCredentialStore(), { encryptionKeys })
+    await expect(service.metadata('credential_missing', 'owner', 'outline')).rejects.toMatchObject({ code: 'credential_unavailable' })
+  })
 })

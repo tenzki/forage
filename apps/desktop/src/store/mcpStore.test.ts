@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { McpConnection } from '@forage/agent-runtime'
+import type { McpConnection } from '@forage/agent-contracts'
 import { createMcpStore, mcpToolOptions, type McpStoreDependencies } from './mcpStore'
 
 const tool = { id: `mcp_l_${'a'.repeat(48)}`, remoteName: 'search', name: 'Search', description: 'Search data', inputSchema: { type: 'object' }, fingerprint: 'a'.repeat(64) }

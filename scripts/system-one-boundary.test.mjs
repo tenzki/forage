@@ -9,7 +9,7 @@ const productionRoots = [
   'apps/desktop/src',
   'apps/desktop/src-tauri/resources/pi/sidecar',
   'apps/server/src',
-  'packages/agent-runtime/src',
+  'packages/agent-contracts/src',
   'packages/extension-api/src',
   'packages/extension-host/src',
   'packages/protocol/src',
@@ -64,7 +64,7 @@ test('the whole feature package is runtime-independent from core and core never 
   const coreManifests = [
     'apps/desktop/package.json',
     'apps/server/package.json',
-    'packages/agent-runtime/package.json',
+    'packages/agent-contracts/package.json',
     'packages/extension-api/package.json',
     'packages/extension-host/package.json',
     'packages/protocol/package.json',

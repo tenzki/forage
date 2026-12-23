@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { readFile } from 'node:fs/promises'
 import { Pool } from 'pg'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PostgresServerRepository } from './postgres'
+import { applyMigrations, loadMigrations } from './migrate'
+import { CaptureClassifier } from './services/captureClassifier'
 import { requireBoundOutline } from './repository'
 import { createInitialOutlineState } from '@forage/domain'
 import { repairSystemNodes } from '@forage/document'
@@ -15,13 +16,13 @@ import {
   type OutlineChangeSignal,
 } from './outlineStream'
 import { ServerCredentialService } from './credentialService'
-import type { RunThread, RuntimeTool } from '@forage/agent-runtime'
+import type { RunThread, RuntimeTool } from '@forage/agent-contracts'
 import { queryCanonicalOutline } from '@forage/document'
 import {
   fauxAssistantMessage, fauxText, fauxToolCall, scriptedModel, type Context, type FauxResponseStep,
 } from '@forage/pi-runtime/test-support'
 import { AgentStoreError, type AgentRunRecord } from './agentStore'
-import { ServerAgentRunner } from './serverRunner'
+import { ServerAgentRunner, ServerAgentWorker, classifyRunFailure } from './serverRunner'
 
 const connectionString = process.env.TEST_DATABASE_URL ?? 'postgres://forage:forage@127.0.0.1:55437/forage_contract_test'
 
@@ -80,9 +81,7 @@ const describePostgres = process.env.TEST_DATABASE_URL ? describe : describe.ski
 
 describePostgres('PostgreSQL server repository', () => {
   beforeAll(async () => {
-    for (const filename of ['0001_server.sql', '0002_agent_executor.sql', '0003_blank_bootstrap.sql', '0004_authority_and_execution.sql', '0005_outline_stream.sql', '0006_call_conversations.sql', '0007_model_providers.sql', '0008_pi_durable.sql']) {
-      await pool.query(await readFile(new URL(`../migrations/${filename}`, import.meta.url), 'utf8'))
-    }
+    await applyMigrations(pool, await loadMigrations())
   })
 
   beforeEach(async () => {
@@ -344,7 +343,7 @@ describePostgres('PostgreSQL server repository', () => {
     const device = requireBoundOutline(await repository.authenticate(bootstrap.deviceToken, 'sync'))
     await repository.createNote(api, 'key-1', { text: 'Remote' })
 
-    await expect(repository.acceptEvents(device, 0, [])).rejects.toThrow(/rebase_required/)
+    expect(await repository.acceptEvents(device, 0, [])).toEqual({ status: 'rebase_required', currentRevision: 1 })
     expect(await repository.currentRevision(bootstrap.outlineId)).toBe(1)
   })
 
@@ -359,7 +358,9 @@ describePostgres('PostgreSQL server repository', () => {
     }
     const valid = parseEventEnvelope({ ...base, id: 'event-once', type: 'shortcut.deleted', payload: { shortcutId: 'missing' } })
     const first = await repository.acceptEvents(device, 0, [valid])
-    expect(await repository.acceptEvents(device, 0, [valid])).toEqual(first)
+    expect(first).toEqual({ status: 'accepted', acknowledgements: [{ eventId: 'event-once', revision: 1 }], currentRevision: 1 })
+    // The retry carries a base revision that is now stale; it is still recognised as a replay.
+    expect(await repository.acceptEvents(device, 0, [valid])).toEqual({ ...first, status: 'replayed' })
     expect((await pool.query('SELECT count(*)::int AS count FROM outline_events')).rows[0].count).toBe(1)
 
     const invalid = parseEventEnvelope({
@@ -538,19 +539,12 @@ describePostgres('PostgreSQL server repository', () => {
     expect(attempts.rows).toEqual([{ status: 'cancelled' }])
   })
 
-  it('keeps an Inbox capture and releases the outline when the automation dispatcher fails', async () => {
+  it('records a classification job in the capture transaction and classifies it in the worker', async () => {
     const failures: unknown[] = []
+    let dispatcherCalls = 0
     let outlineLockedDuringDispatch: boolean | null = null
-    const repository = new PostgresServerRepository(pool, {
-      instanceId: 'instance-test',
-      dispatcherForAgent: async ({ outlineId }) => {
-        // The dispatcher calls a model; the capture transaction must already be committed.
-        const probe = await pool.query('SELECT id FROM outlines WHERE id = $1 FOR UPDATE SKIP LOCKED', [outlineId])
-        outlineLockedDuringDispatch = probe.rowCount === 0
-        throw new Error('provider unavailable')
-      },
-      onAutomationError: (error) => failures.push(error),
-    })
+    let fail = true
+    const repository = new PostgresServerRepository(pool, { instanceId: 'instance-test' })
     const bootstrap = await bootstrapSeeded(repository, 'owner@test.invalid')
     const device = requireBoundOutline(await repository.authenticate(bootstrap.deviceToken, 'agents:manage'))
     const service = new ServerCredentialService(new PostgresProviderCredentialStore(pool), {
@@ -574,11 +568,53 @@ describePostgres('PostgreSQL server repository', () => {
       }],
     }, device.tokenId)
     const api = requireBoundOutline(await repository.authenticate(bootstrap.apiToken, 'notes:create'))
+
+    // The capture makes no outbound call: it commits the note and a queued job, nothing else.
     const created = await repository.createNote(api, 'capture', { text: 'https://example.com/post' })
     expect(await repository.currentRevision(bootstrap.outlineId)).toBe(created.response.revision)
+    expect(dispatcherCalls).toBe(0)
+    expect(await repository.agentStore.classification(bootstrap.outlineId, created.response.noteId))
+      .toMatchObject({ status: 'queued', attemptCount: 0 })
+    expect(await repository.agentStore.listRuns(bootstrap.outlineId, 10)).toEqual([])
+
+    // A separate worker, as after a restart, picks the job up from the database.
+    const workerFor = (workerId: string) => {
+      const classifier = new CaptureClassifier({
+        store: repository.agentStore, workerId, classifyFailure: classifyRunFailure, agentMaxAttempts: 2,
+        dispatcherForAgent: async ({ outlineId }) => {
+          dispatcherCalls += 1
+          const probe = await pool.query('SELECT id FROM outlines WHERE id = $1 FOR UPDATE SKIP LOCKED', [outlineId])
+          outlineLockedDuringDispatch = probe.rowCount === 0
+          if (fail) throw new Error('provider unavailable')
+          return { classify: async () => ['research'] }
+        },
+        onError: (error) => failures.push(error),
+      })
+      return new ServerAgentWorker({
+        store: repository.agentStore, runner: { execute: async () => undefined } as never, classifier,
+        workerId, concurrency: 1, pollMs: 10, leaseMs: 30_000,
+      })
+    }
+    const first = workerFor('worker-a')
+    expect(await first.tick()).toBe(1)
+    await first.idle()
     expect(outlineLockedDuringDispatch).toBe(false)
     expect(failures).toHaveLength(1)
+    expect(await repository.agentStore.classification(bootstrap.outlineId, created.response.noteId))
+      .toMatchObject({ status: 'queued', attemptCount: 1, errorCode: 'dependency_unavailable' })
     expect(await repository.agentStore.listRuns(bootstrap.outlineId, 10)).toEqual([])
+
+    fail = false
+    await pool.query("UPDATE capture_classifications SET available_at = now() - interval '1 minute'")
+    const second = workerFor('worker-b')
+    expect(await second.tick()).toBe(1)
+    await second.idle()
+    expect(await repository.agentStore.classification(bootstrap.outlineId, created.response.noteId))
+      .toMatchObject({ status: 'completed', attemptCount: 2 })
+    const runs = await repository.agentStore.listRuns(bootstrap.outlineId, 10)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ trigger: 'inbox_automation', skillId: 'research', policyId: 'dispatch' })
+    expect(await repository.agentStore.claimNextClassification('worker-c', new Date(Date.now() + 60_000), 1_000)).toBeNull()
   })
 
   it('commits agent output while captures race it without deadlocking', async () => {
@@ -754,7 +790,7 @@ describePostgres('PostgreSQL server repository', () => {
     })
 
     it('admits MCP runs with one attempt and does not recover their expired leases by replaying', async () => {
-      const f = await conversationFixture([{ id: `mcp_s_${'a'.repeat(48)}`, name: 'MCP', description: 'External tool', execute: async () => 'ok' }])
+      const f = await conversationFixture([{ id: `mcp_s_${'a'.repeat(48)}`, name: 'MCP', description: 'External tool', replay: 'unsafe', origin: 'mcp', execute: async () => 'ok' }])
       const admitted = await f.admit('mcp-run', { callId: 'mcp-run', turn: 1 })
       expect(admitted.maxAttempts).toBe(1)
       const now = new Date(Date.now() + 2_000)
@@ -766,7 +802,7 @@ describePostgres('PostgreSQL server repository', () => {
 
     it('resumes a call from stored turns on another worker and redacts credentials', async () => {
       const leaky: RuntimeTool = {
-        id: 'web_read', name: 'Read webpage', description: 'Reads a page.',
+        id: 'web_read', name: 'Read webpage', description: 'Reads a page.', replay: 'safe', origin: 'builtin',
         execute: async () => ({
           trust: 'untrusted', sourceType: 'webpage', canonicalUrl: 'https://example.com',
           content: `Leaked ${apiKey} with Authorization: Bearer abc.def.ghi`,

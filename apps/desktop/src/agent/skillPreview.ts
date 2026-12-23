@@ -40,7 +40,7 @@ export function previewSkillContext(
     if (!skill) throw new Error('The selected skill no longer exists.')
     if (isExtensionSkill(skill)) {
       const { catalog, configuration } = useExtensionStore.getState()
-      const option = selectedExtensionExecutor(skill, catalog)
+      const option = selectedExtensionExecutor(skill, catalog, extensionExecutorOptions)
       const prompt = skillInvocationPrompt(skill, request.prompt)
       const context = resolveExtensionSkillContext(editor.state.doc, invocationNodeId, prompt)
       showExtensionSkillContext(editor, context)
@@ -50,7 +50,7 @@ export function previewSkillContext(
         timer = setTimeout(() => {
           void prepareExtensionSkillInvocation({
             skill, prompt, doc: editor.state.doc, invocationNodeId,
-            catalog, localConfiguration: configuration,
+            catalog, executorOptions: extensionExecutorOptions, localConfiguration: configuration,
             portableConfigurationRevision: 0, runId: crypto.randomUUID(), signal: controller.signal,
           }).then(async (prepared) => {
             try {

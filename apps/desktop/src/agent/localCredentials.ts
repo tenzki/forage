@@ -1,8 +1,8 @@
 import type { CodexAuthConfig } from './client'
 import type { CodexOAuthCredential } from './codexAuth'
-import { invoke } from '@tauri-apps/api/core'
-import type { ExtensionConfiguration, LocalExtensionExecutorSnapshot, LocalExtensionSnapshot } from '@forage/agent-runtime'
-import type { ModelProvider } from '@forage/agent-runtime'
+import { invoke } from '../native/invoke'
+import type { ExtensionConfiguration, LocalExtensionExecutorSnapshot, LocalExtensionSnapshot } from '@forage/agent-contracts'
+import type { ModelProvider } from '@forage/agent-contracts'
 
 export const LOCAL_OPENAI_CREDENTIAL_ID = 'local-openai'
 export const LOCAL_CODEX_CREDENTIAL_ID = 'local-openai-codex'

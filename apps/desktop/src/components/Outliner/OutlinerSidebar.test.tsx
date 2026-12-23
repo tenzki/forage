@@ -6,12 +6,10 @@ import StarterKit from '@tiptap/starter-kit'
 import { BulletAttributes } from '../../editor/extensions'
 import {
   getOutlinerUiState,
-  OUTLINER_OPEN_SEARCH_EVENT,
-  OUTLINER_POINTER_DRAG_EVENT,
   OutlinerUi,
   setZoom,
 } from '../../editor/outlinerUi'
-import { OUTLINE_TAG_EVENT } from '../../editor/tags'
+import { outlineEvents } from '../../editor/outlineEvents'
 import { OutlinerSidebar } from './OutlinerSidebar'
 import { collectBullets, currentBulletId, focusFirstChildOrCreate, setBulletKind, toggleBulletCompleted } from '../../editor/outlineModel'
 
@@ -58,14 +56,15 @@ function makeEditor(): Editor {
 describe('outliner sidebar', () => {
   let editor: Editor
 
+  let stopListening = () => {}
   beforeEach(() => { editor = makeEditor() })
-  afterEach(() => editor.destroy())
+  afterEach(() => { editor.destroy(); stopListening(); stopListening = () => {} })
 
   it('opens node and tag shortcuts and can add an existing tag', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
     const onTag = vi.fn()
-    window.addEventListener(OUTLINE_TAG_EVENT, onTag, { once: true })
+    stopListening = outlineEvents.on('tag', onTag)
     render(
       <OutlinerSidebar
         editor={editor}
@@ -91,7 +90,7 @@ describe('outliner sidebar', () => {
   it('opens a named saved search from the sidebar', async () => {
     const user = userEvent.setup()
     const onSearch = vi.fn()
-    window.addEventListener(OUTLINER_OPEN_SEARCH_EVENT, onSearch, { once: true })
+    stopListening = outlineEvents.on('openSearch', onSearch)
     render(
       <OutlinerSidebar
         editor={editor}
@@ -108,7 +107,7 @@ describe('outliner sidebar', () => {
     await user.click(screen.getByRole('button', { name: 'Open tasks' }))
 
     expect(onSearch).toHaveBeenCalledOnce()
-    expect((onSearch.mock.calls[0][0] as CustomEvent).detail).toEqual({
+    expect(onSearch.mock.calls[0][0]).toEqual({
       query: 'is:open',
       scopeId: 'alpha',
     })
@@ -118,13 +117,13 @@ describe('outliner sidebar', () => {
     const user = userEvent.setup()
     const onSearch = vi.fn()
     const onOpenOutline = vi.fn()
-    window.addEventListener(OUTLINER_OPEN_SEARCH_EVENT, onSearch, { once: true })
+    stopListening = outlineEvents.on('openSearch', onSearch)
     render(<OutlinerSidebar editor={editor} shortcuts={[]} onChange={vi.fn()} onOpenOutline={onOpenOutline} />)
 
     await user.click(screen.getByRole('button', { name: 'Search' }))
 
     expect(onOpenOutline).toHaveBeenCalledOnce()
-    expect((onSearch.mock.calls[0][0] as CustomEvent).detail).toEqual({ query: '', scopeId: null })
+    expect(onSearch.mock.calls[0][0]).toEqual({ query: '', scopeId: null })
   })
 
   it('searches both tags and nodes from the add menu', async () => {
@@ -324,13 +323,9 @@ describe('outliner sidebar', () => {
       x: 0, y: 0, toJSON: () => ({}),
     })
 
-    act(() => window.dispatchEvent(new CustomEvent(OUTLINER_POINTER_DRAG_EVENT, {
-      detail: { phase: 'move', nodeId: 'alpha', clientX: 100, clientY: 100 },
-    })))
+    act(() => outlineEvents.emit('pointerDrag', { phase: 'move', nodeId: 'alpha', clientX: 100, clientY: 100 }))
     expect(sidebar.classList.contains('is-drop-target')).toBe(true)
-    act(() => window.dispatchEvent(new CustomEvent(OUTLINER_POINTER_DRAG_EVENT, {
-      detail: { phase: 'drop', nodeId: 'alpha', clientX: 100, clientY: 100 },
-    })))
+    act(() => outlineEvents.emit('pointerDrag', { phase: 'drop', nodeId: 'alpha', clientX: 100, clientY: 100 }))
 
     expect(onChange).toHaveBeenCalledWith([{ type: 'node', target: 'alpha' }])
   })

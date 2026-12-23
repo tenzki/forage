@@ -12,14 +12,14 @@ fn main() {
         std::env::var("FORAGE_WORKSPACE_RUN_ID").unwrap()
     );
     let app=tauri::Builder::default()
-      .manage(forage_lib::commands::NativeState {event_store:forage_lib::persistence::EventStore::open(root.join("events.sqlite3")).unwrap(),asset_store:forage_lib::assets::AssetStore::new(root.join("assets")).unwrap(),agent_sessions_dir:root.join("agent-sessions"),http_client:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()})
-      .manage(forage_lib::page_peek::PageRegistry::default()).manage(forage_lib::server_stream::ServerStreamState::default())
       .invoke_handler(forage_lib::invoke_handler)
       .plugin(tauri_plugin_store::Builder::new().build()).plugin(tauri_plugin_http::init()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_shell::init()).plugin(tauri_plugin_dialog::init())
-      .setup(|app| {
+      .setup(move |app| {
+        // The same native state the application manages, in an isolated directory.
+        forage_lib::bootstrap::manage_native_state(app, &root)?;
         let window=WindowBuilder::new(app,"main").title("Forage — integrated workspace verification").inner_size(1480.0,800.0).build()?;
         window.add_child(WebviewBuilder::new("main",WebviewUrl::App("verify/index.html".into())).initialization_script("window.verifyErrors=[];addEventListener('error',e=>verifyErrors.push(e.message));addEventListener('unhandledrejection',e=>verifyErrors.push(String(e.reason)))"),LogicalPosition::new(0.0,0.0),LogicalSize::new(1480.0,800.0))?;
-        forage_lib::shortcuts_key::install(app.handle());
+        forage_lib::page::shortcuts::install(app.handle());
         let app=app.handle().clone();
         tauri::async_runtime::spawn(async move {
           let result=tokio::time::timeout(std::time::Duration::from_secs(180),verification::run(&app)).await;
@@ -36,50 +36,17 @@ fn main() {
     panic!("macOS integration verification required")
 }
 #[cfg(target_os = "macos")]
+#[path = "support/mod.rs"]
+mod support;
+#[cfg(target_os = "macos")]
 mod verification {
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{MainThreadMarker, NSError, NSPoint, NSString};
+    use crate::support::{javascript, page_server, require};
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
     use objc2_web_kit::WKWebView;
     use serde_json::{json, Value};
     use std::time::Duration;
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot;
-    async fn javascript(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
-        let view = app.get_webview(label).ok_or("Missing native page")?;
-        let script = format!("JSON.stringify({script})");
-        let (done, received) = oneshot::channel();
-        view.with_webview(move |platform| {
-            // Callback may only be called once, and never outlives its channel.
-            let done = std::cell::Cell::new(Some(done));
-            let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                let result = if !error.is_null() || value.is_null() {
-                    Err("WebKit JavaScript evaluation failed".to_string())
-                } else {
-                    // SAFETY: JSON.stringify returns an NSString through WebKit's
-                    // completion callback. This fixture never returns another type.
-                    let text = unsafe { &*value.cast::<NSString>() }.to_string();
-                    serde_json::from_str(&text).map_err(|error| error.to_string())
-                };
-                if let Some(done) = done.take() {
-                    let _ = done.send(result);
-                }
-            });
-            // SAFETY: with_webview runs on the main thread with a live WKWebView.
-            unsafe {
-                let web = &*platform.inner().cast::<WKWebView>();
-                web.evaluateJavaScript_completionHandler(
-                    &NSString::from_str(&script),
-                    Some(&callback),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), received)
-            .await
-            .map_err(|_| "JavaScript evaluation timed out".to_string())?
-            .map_err(|_| "JavaScript evaluation callback dropped".to_string())?
-    }
 
     async fn post(
         app: &AppHandle,
@@ -109,33 +76,7 @@ mod verification {
         Ok(())
     }
 
-    fn server() -> Result<String, String> {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let address = listener.local_addr().map_err(|e| e.to_string())?;
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buffer = [0; 8192];
-                let n = stream.read(&mut buffer).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..n]);
-                let path = request.split_whitespace().nth(1).unwrap_or("/");
-                let html = format!(
-                    r#"<!doctype html><title>{path}</title><style>body{{margin:0}}.grid{{display:grid;grid-template-columns:repeat(2,1fr)}}@media(max-width:400px){{.grid{{grid-template-columns:1fr}}}}</style><body data-page="{path}"><div class=grid><p>left</p><p>right</p></div><a href="/next" id=next>Next</a><input id=input><p id=body tabindex=0>Page body</p><button id=count onclick='this.textContent=Number(this.textContent)+1'>0</button>"#
-                );
-                let response=format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",html.len(),html);
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        Ok(format!("http://{address}"))
-    }
 
-    fn require(ok: bool, message: &str) -> Result<(), String> {
-        if ok {
-            Ok(())
-        } else {
-            Err(message.into())
-        }
-    }
     async fn call(app: &AppHandle, expr: &str) -> Result<Value, String> {
         println!("WORKSPACE_CHECK {expr}");
         javascript(app,"main",&format!("(()=>{{window.verifyResult=null;Promise.resolve({expr}).then(value=>window.verifyResult={{ok:true,value}},error=>window.verifyResult={{ok:false,error:String(error)}});return true}})()")).await?;
@@ -158,7 +99,7 @@ mod verification {
     async fn page_geometry(app: &AppHandle, hidden: bool) -> Result<Vec<Value>, String> {
         let mut values = vec![];
         for resource in app
-            .state::<forage_lib::page_peek::PageRegistry>()
+            .state::<forage_lib::page::peek::PageRegistry>()
             .resources()
         {
             let view = app.get_webview(&resource.label).ok_or("Page missing")?;
@@ -227,7 +168,7 @@ mod verification {
         }
         let mut checks = vec![];
         checks.push(json!({"stage":"seed", "data":call(app,"workspaceVerify.seed()").await?}));
-        let base = server()?;
+        let base = page_server()?;
         checks.push(json!({"stage":"open-right-source-visibility", "data":call(app,&format!("workspaceVerify.openRightRegression({})",json!(base))).await?}));
         if std::env::var("FORAGE_WORKSPACE_LAYOUT_ONLY").as_deref() == Ok("1") {
             return Ok(json!({"passed":true,"checks":checks}));
@@ -276,7 +217,7 @@ mod verification {
         call(app, &format!("workspaceVerify.web({})", json!(base))).await?;
         for _ in 0..100 {
             if app
-                .state::<forage_lib::page_peek::PageRegistry>()
+                .state::<forage_lib::page::peek::PageRegistry>()
                 .resources()
                 .len()
                 == 2
@@ -287,7 +228,7 @@ mod verification {
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
         let ids = app
-            .state::<forage_lib::page_peek::PageRegistry>()
+            .state::<forage_lib::page::peek::PageRegistry>()
             .resources()
             .iter()
             .map(|r| r.id.clone())
@@ -308,7 +249,7 @@ mod verification {
         )?;
         checks.push(json!({"stage":"actual-app-pen-layout","data":layout,"references":["j6MIs","U6GEmb","Lv3U2","B3v8d9","LHer1","MVl2N"]}));
         for resource in app
-            .state::<forage_lib::page_peek::PageRegistry>()
+            .state::<forage_lib::page::peek::PageRegistry>()
             .resources()
         {
             let mut loaded = false;
@@ -325,7 +266,7 @@ mod verification {
         }
         checks.push(json!({"stage":"three-pane-outline-two-pages","geometry":page_geometry(app,false).await?}));
         let order=call(app,"workspaceVerify.order()").await?;
-        let resources=app.state::<forage_lib::page_peek::PageRegistry>().resources();
+        let resources=app.state::<forage_lib::page::peek::PageRegistry>().resources();
         let right=resources.iter().find(|r|json!(r.pane_id)==order["ids"][2]).ok_or("Right Page missing")?;
         let middle=resources.iter().find(|r|json!(r.pane_id)==order["ids"][1]).ok_or("Middle Page missing")?;
         post(app,&right.label,123,false,true,false).await?;
@@ -341,7 +282,7 @@ mod verification {
         call(app, "workspaceVerify.settings(false)").await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
         require(
-            app.state::<forage_lib::page_peek::PageRegistry>()
+            app.state::<forage_lib::page::peek::PageRegistry>()
                 .resources()
                 .iter()
                 .all(|r| ids.contains(&r.id)),
@@ -371,13 +312,13 @@ mod verification {
         )?;
         checks.push(json!({"stage":"real-strip-scroll-clipping","geometry":geometry}));
         let page = app
-            .state::<forage_lib::page_peek::PageRegistry>()
+            .state::<forage_lib::page::peek::PageRegistry>()
             .resources()[0]
             .label
             .clone();
         post(app, &page, 13, false, false, false).await?;
         require(
-            app.state::<forage_lib::page_peek::PageRegistry>()
+            app.state::<forage_lib::page::peek::PageRegistry>()
                 .resources()
                 .len()
                 == 1,
@@ -386,7 +327,7 @@ mod verification {
         call(app, "workspaceVerify.closeWeb()").await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
         require(
-            app.state::<forage_lib::page_peek::PageRegistry>()
+            app.state::<forage_lib::page::peek::PageRegistry>()
                 .resources()
                 .is_empty(),
             "Page leaked after App closure",
@@ -397,7 +338,7 @@ mod verification {
             call(app, &format!("workspaceVerify.web({})", json!(base))).await?;
             for _ in 0..100 {
                 if app
-                    .state::<forage_lib::page_peek::PageRegistry>()
+                    .state::<forage_lib::page::peek::PageRegistry>()
                     .resources()
                     .len()
                     == 2
@@ -407,7 +348,7 @@ mod verification {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             require(
-                app.state::<forage_lib::page_peek::PageRegistry>()
+                app.state::<forage_lib::page::peek::PageRegistry>()
                     .resources()
                     .len()
                     == 2,
@@ -419,7 +360,7 @@ mod verification {
             call(app, "workspaceVerify.closeWeb()").await?;
             for _ in 0..100 {
                 if app
-                    .state::<forage_lib::page_peek::PageRegistry>()
+                    .state::<forage_lib::page::peek::PageRegistry>()
                     .resources()
                     .is_empty()
                 {
@@ -428,7 +369,7 @@ mod verification {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             require(
-                app.state::<forage_lib::page_peek::PageRegistry>()
+                app.state::<forage_lib::page::peek::PageRegistry>()
                     .resources()
                     .is_empty(),
                 "Native Page cycle leaked resources",

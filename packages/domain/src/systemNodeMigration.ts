@@ -5,7 +5,7 @@ import {
   deserializeStep,
   documentChangeSteps,
   repairSystemNodes,
-} from '../../document/src'
+} from '@forage/document'
 import { canonicalJson, sha256Hex } from './checkpoint'
 import { parseEventEnvelope, type EventEnvelope } from './envelope'
 import type { OutlineState } from './reducer'

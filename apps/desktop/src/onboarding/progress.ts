@@ -1,4 +1,4 @@
-import { load } from '@tauri-apps/plugin-store'
+import { loadPluginStore } from '../native/pluginStore'
 import { z } from 'zod'
 import { create } from 'zustand'
 
@@ -32,7 +32,7 @@ export interface ProgressStorage {
   read(): Promise<unknown>
   write(progress: OnboardingProgress): Promise<void>
 }
-const store = () => load('onboarding.json', { autoSave: false })
+const store = () => loadPluginStore('onboarding.json', { autoSave: false })
 const nativeStorage: ProgressStorage = {
   read: async () => (await store()).get('progress'),
   write: async (progress) => {

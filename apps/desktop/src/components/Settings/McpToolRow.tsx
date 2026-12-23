@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import type { McpTool } from '@forage/agent-runtime'
+import type { McpTool } from '@forage/agent-contracts'
 import { Button } from '../ui/Button'
 import { Switch } from '../ui/Switch'
 import { ChevronDown, ChevronRight } from 'lucide-react'

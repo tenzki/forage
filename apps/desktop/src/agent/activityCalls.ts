@@ -1,5 +1,5 @@
-import { isLocalAnswerResult, type ActivityEvent as RuntimeActivityEvent } from '@forage/agent-runtime'
-import type { ActivityCall, ActivityEntry, ActivityStatus } from '../components/Agent/ActivitySidebar'
+import { isLocalAnswerResult, type ActivityEvent as RuntimeActivityEvent } from '@forage/agent-contracts'
+import type { ActivityCall, ActivityEntry, ActivityStatus } from './activity'
 import type { ActivityEvent } from './activity'
 import type { LocalAgentRunHistory } from '../persistence/eventStore'
 import { parseSteeredPrompt } from './skillRuns'

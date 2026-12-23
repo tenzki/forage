@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import type { AgentConfiguration, RunInput } from '@forage/agent-runtime'
+import type { AgentConfiguration, RunInput } from '@forage/agent-contracts'
 import type { AutomationPolicySet } from '@forage/protocol'
 import { AgentStoreError, InMemoryAgentStore } from './agentStore'
 
@@ -70,8 +70,8 @@ describe('in-memory agent store', () => {
     expect((await store.getRun('outline-1', admitted.id))?.input.prompt).toBe('Research the source.')
     await store.appendActivity(admitted.id, { id: 'a', sequence: 99, phase: 'start', kind: 'status', label: 'Queued' })
     await store.appendActivity(admitted.id, { id: 'b', sequence: 99, phase: 'complete', kind: 'status', label: 'Claimed' })
-    expect((await store.activity(admitted.id, 0, 1)).events[0]?.sequence).toBe(1)
-    expect((await store.activity(admitted.id, 1, 10)).events[0]?.sequence).toBe(2)
+    expect((await store.activity('outline-1', admitted.id, 0, 1)).events[0]?.sequence).toBe(1)
+    expect((await store.activity('outline-1', admitted.id, 1, 10)).events[0]?.sequence).toBe(2)
   })
 
   it('claims once, recovers expired leases, observes cancellation, and exhausts attempts', async () => {

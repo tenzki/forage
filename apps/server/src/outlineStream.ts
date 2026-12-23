@@ -4,7 +4,7 @@ import { Client, type Notification } from 'pg'
 import { z } from 'zod'
 import type { EventEnvelope } from '@forage/domain'
 import { outlineStreamClientFrameSchema } from '@forage/protocol'
-import { RepositoryError, type ServerRepository } from './repository.js'
+import { RepositoryError, type OutlineSyncStore } from './repository.js'
 
 /** A committed change worth waking a connected client for. */
 export type OutlineChangeSignal =
@@ -153,7 +153,7 @@ export class PostgresOutlineChangeNotifier implements OutlineChangeNotifier {
 }
 
 export interface OutlineStreamOptions {
-  repository: ServerRepository
+  repository: Pick<OutlineSyncStore, 'currentRevision' | 'eventsAfter'>
   notifier: OutlineChangeNotifier
   /** Resolves the outline this request may read, or throws to refuse the upgrade. */
   authorize(request: FastifyRequest): Promise<string>
@@ -172,6 +172,8 @@ export function registerOutlineStream(app: FastifyInstance, options: OutlineStre
   app.register(async (instance) => {
     instance.get<{ Params: { outlineId: string } }>('/api/v1/outlines/:outlineId/stream', {
       websocket: true,
+      // The upgrade authenticates in its own preValidation hook below.
+      config: { auth: { access: 'self' } },
       // Authorizing before the upgrade lets a rejected client read an HTTP status
       // instead of an opaque socket close, so it can stop retrying on a refusal
       // that will not change.

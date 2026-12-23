@@ -3,7 +3,8 @@ import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { BulletAttributes } from './extensions'
 import { InternalLink } from './internalLinks'
-import { ExternalLink, OUTLINE_LINK_PEEK_EVENT } from './externalLinks'
+import { ExternalLink } from './externalLinks'
+import { outlineEvents } from './outlineEvents'
 
 const openUrl = vi.fn()
 vi.mock('@tauri-apps/plugin-opener', () => ({
@@ -45,16 +46,14 @@ function clickAnchor(editor: Editor, selector: string, init: MouseEventInit = {}
 describe('external link clicks', () => {
   const editors: Editor[] = []
   const peeks: string[] = []
-  const onPeek = (event: Event) => {
-    peeks.push((event as CustomEvent<{ href: string }>).detail.href)
-  }
+  let stopListening = () => {}
 
   beforeEach(() => {
-    window.addEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
+    stopListening = outlineEvents.on('linkPeek', (request) => { peeks.push(request.href) })
   })
 
   afterEach(() => {
-    window.removeEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
+    stopListening()
     peeks.length = 0
     openUrl.mockClear()
     editors.splice(0).forEach((editor) => editor.destroy())

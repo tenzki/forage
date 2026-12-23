@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type McpOAuthCredential } from '@forage/agent-runtime'
+import { type McpOAuthCredential } from '@forage/agent-contracts'
 
 const invokeMock = vi.hoisted(() => vi.fn())
 const createCommand = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
-vi.mock('@tauri-apps/api/path', () => ({ resolveResource: async (path: string) => `/resources/${path}` }))
 vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { create: createCommand } }))
 import { authorizeLocalMcp, cancelMcpAuthorization, copyMcpAuthorizationLink, onMcpSignInRequired, onMcpAuthorizationAllowed, openMcpAuthorizationBrowser, resolveMcpAccessToken } from './mcpOAuthClient'
 
@@ -32,7 +31,7 @@ beforeEach(() => {
     if (command === 'mcp_oauth_commit') { saved = args.credential as McpOAuthCredential; committed = true }
   })
   createCommand.mockReset()
-  createCommand.mockImplementation(() => ({ stdout: { on: (_event: string, callback: typeof stdout) => { stdout = callback } }, on: vi.fn(),
+  createCommand.mockImplementation(() => ({ stdout: { on: (_event: string, callback: typeof stdout) => { stdout = callback } }, stderr: { on: vi.fn() }, on: vi.fn(),
     spawn: async () => ({ kill: childKill, write: async (message: string) => { writes.push(message); setTimeout(() => stdout(`${JSON.stringify(workerReply)}\n`), 0) } }),
   }))
 })
@@ -102,7 +101,7 @@ describe('app-owned MCP OAuth broker', () => {
     expect(required).toHaveBeenCalledTimes(2)
   })
   it('reuses one active recovery URL, cancels the worker, and ignores late results', async () => {
-    createCommand.mockImplementation(() => ({ stdout: { on: (_event: string, callback: typeof stdout) => { stdout = callback } }, on: vi.fn(),
+    createCommand.mockImplementation(() => ({ stdout: { on: (_event: string, callback: typeof stdout) => { stdout = callback } }, stderr: { on: vi.fn() }, on: vi.fn(),
       spawn: async () => ({ kill: childKill, write: async (message: string) => { writes.push(message) } }),
     }))
     const progress = vi.fn()

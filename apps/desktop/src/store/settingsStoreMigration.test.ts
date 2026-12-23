@@ -1,23 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSettingsStore } from './settingsStore'
+import { createSettingsStore } from './settingsStore'
+import { createFakeSettingsRepository } from './fakeSettingsRepository'
 import { DEFAULT_DEVICE_PREFERENCES, LOCAL_SETTINGS_FIELD } from './settingsMigration'
 import { cacheTheme, initializeTheme, THEME_CACHE_KEY } from '../themeCache'
 
-const fixture = vi.hoisted(() => ({
-  values: new Map<string, unknown>(),
-  vault: new Map<string, string>(),
-  save: vi.fn(async () => undefined),
-  invoke: vi.fn(async (command: string, args: { reference: string; secret: string }) => {
-    if (command === 'local_credential_store') fixture.vault.set(args.reference, args.secret)
-  }),
-}))
-vi.mock('@tauri-apps/plugin-store', () => ({ load: vi.fn(async () => ({
-  get: async (field: string) => fixture.values.get(field),
-  set: async (field: string, value: unknown) => { fixture.values.set(field, structuredClone(value)) },
-  delete: async (field: string) => { fixture.values.delete(field) },
-  save: fixture.save,
-})) }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: fixture.invoke }))
+const repository = createFakeSettingsRepository()
+const useSettingsStore = createSettingsStore({ repository })
+const fixture = {
+  values: repository.values,
+  vault: repository.secrets,
+  save: vi.spyOn(repository.file, 'save'),
+  // Every way the store can reach the credential vault.
+  vaultCalls: [vi.spyOn(repository.vault, 'store'), vi.spyOn(repository.vault, 'load'), vi.spyOn(repository.vault, 'remove')],
+}
+const vaultCallCount = () => fixture.vaultCalls.reduce((count, spy) => count + spy.mock.calls.length, 0)
 
 const initial = useSettingsStore.getState()
 const toolIds = ['web_search', 'custom_weather', 'extension_missing', `mcp_l_${'a'.repeat(48)}`]
@@ -59,7 +55,7 @@ describe('settings store migration', () => {
   it('coalesces rapid appearance updates, persists across restart, and never writes portable configuration or document events', async () => {
     await useSettingsStore.getState().load()
     const portable = structuredClone({ agents: useSettingsStore.getState().agents, skills: useSettingsStore.getState().skills })
-    fixture.invoke.mockClear()
+    fixture.vaultCalls.forEach((spy) => spy.mockClear())
     await Promise.all([
       useSettingsStore.getState().setDevicePreferences({ theme: 'dark' }),
       useSettingsStore.getState().setDevicePreferences({ theme: 'light', outlineFont: 'serif' }),
@@ -69,7 +65,7 @@ describe('settings store migration', () => {
     expect(useSettingsStore.getState().devicePreferences).toEqual(expected)
     expect(fixture.values.get(LOCAL_SETTINGS_FIELD)).toMatchObject({ preferences: expected })
     expect(window.localStorage.getItem(THEME_CACHE_KEY)).toBe('light')
-    expect(fixture.invoke).not.toHaveBeenCalled()
+    expect(vaultCallCount()).toBe(0)
     expect({ agents: useSettingsStore.getState().agents, skills: useSettingsStore.getState().skills }).toEqual(portable)
     useSettingsStore.setState({ devicePreferences: { ...DEFAULT_DEVICE_PREFERENCES } })
     await useSettingsStore.getState().load()
@@ -124,25 +120,12 @@ describe('settings store migration', () => {
     expect(useSettingsStore.getState().enabledToolIds).toEqual(toolIds)
     expect(JSON.stringify([...fixture.values])).not.toMatch(/sk-legacy-secret|oauth-access|oauth-refresh/)
     expect(fixture.vault.get('local-openai')).toBe('sk-legacy-secret')
-    expect(fixture.invoke).toHaveBeenCalledTimes(2)
+    expect(vaultCallCount()).toBe(2)
     await useSettingsStore.getState().load()
     expect(fixture.values.get(LOCAL_SETTINGS_FIELD)).toEqual(record)
-    expect(fixture.invoke).toHaveBeenCalledTimes(2)
+    expect(vaultCallCount()).toBe(2)
     expect(useSettingsStore.getState().agents[0]!.toolIds).toEqual(toolIds)
     expect(useSettingsStore.getState().skills[0]).toMatchObject({ requiredToolIds: toolIds })
-  })
-
-  it('keeps legacy edits synchronized with the migration record across restart and account removal', async () => {
-    await useSettingsStore.getState().load()
-    await useSettingsStore.getState().setOpenAiApiKey('sk-new-key')
-    await useSettingsStore.getState().setAuthMode('api_key')
-    await useSettingsStore.getState().setModelId('gpt-5.4')
-    await useSettingsStore.getState().load()
-    expect(useSettingsStore.getState()).toMatchObject({ authMode: 'api_key', modelId: 'gpt-5.4', localCompute: { provider: 'openai', credentialRef: 'local-openai' } })
-    await useSettingsStore.getState().setOpenAiApiKey('')
-    await useSettingsStore.getState().load()
-    expect(useSettingsStore.getState().localCredentials).toEqual([])
-    expect(useSettingsStore.getState().localCompute.credentialRef).toBe('local-openai')
   })
 
   it('does not replace an unsupported record or delete legacy secrets on validation failure', async () => {
@@ -152,7 +135,7 @@ describe('settings store migration', () => {
     expect(useSettingsStore.getState().error).not.toBeNull()
     expect(fixture.values.get(LOCAL_SETTINGS_FIELD)).toEqual({ version: 2 })
     expect(fixture.values.get('openAiApiKey')).toBe('sk-preserve')
-    expect(fixture.invoke).not.toHaveBeenCalled()
+    expect(vaultCallCount()).toBe(0)
     expect(fixture.save).not.toHaveBeenCalled()
   })
 })

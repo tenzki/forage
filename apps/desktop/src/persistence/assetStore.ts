@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../native/invoke'
 import {
   validateGeneratedImage,
   type GeneratedImageData,
@@ -12,7 +12,7 @@ export interface AssetMetadata {
 }
 
 export interface AssetContent extends AssetMetadata {
-  bytes: number[]
+  bytes: Uint8Array
 }
 
 export class NativeAssetRepository {
@@ -25,7 +25,12 @@ export class NativeAssetRepository {
 
   async read(assetId: string): Promise<AssetContent> {
     if (!/^[a-f0-9]{64}$/.test(assetId)) throw new Error('Invalid asset identifier.')
-    return invoke('asset_read', { assetId })
+    // Bytes cross the native boundary as binary, not as a JSON number array.
+    const [metadata, bytes] = await Promise.all([
+      invoke<AssetMetadata>('asset_metadata', { assetId }),
+      invoke<ArrayBuffer>('asset_read', { assetId }),
+    ])
+    return { ...metadata, bytes: new Uint8Array(bytes) }
   }
 
   validateInput(value: GeneratedImageData): GeneratedImageData {

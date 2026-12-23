@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeProfileSchema, supportsProviderSelection, type ProviderCapability } from '@forage/agent-runtime'
+import { computeProfileSchema, supportsProviderSelection, type ProviderCapability } from '@forage/agent-contracts'
 import { DEFAULT_DEVICE_PREFERENCES, migrateLocalSettings } from './settingsMigration'
 
 const targetCapabilities: ProviderCapability[] = [

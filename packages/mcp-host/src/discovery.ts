@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { parse as parseToml } from 'smol-toml'
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
-import { mcpDiscoverySchema, mcpServerConfigSchema, type McpCandidate, type McpDiscovery, type McpServerConfig } from '@forage/agent-runtime'
+import { mcpDiscoverySchema, mcpServerConfigSchema, type McpCandidate, type McpDiscovery, type McpServerConfig } from '@forage/agent-contracts'
 
 const MAX_FILE_BYTES = 1_000_000
 const SUPPORTED_FIELDS = new Set([

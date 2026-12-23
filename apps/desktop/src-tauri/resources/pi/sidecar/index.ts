@@ -17,8 +17,8 @@
  */
 
 import { createAuthenticatedModelRuntime, resolveModel } from '@forage/pi-runtime'
-import { modelProviderSchema } from '@forage/agent-runtime'
-import { mcpOAuthTokenResponseSchema } from '@forage/agent-runtime'
+import { modelProviderSchema } from '@forage/agent-contracts'
+import { sidecarCommandSchema, type SidecarCommand } from '@forage/protocol/sidecar'
 import { randomUUID } from 'node:crypto'
 
 import { scrubModelCredentialEnvironment } from './credential-env'
@@ -121,21 +121,28 @@ async function main(): Promise<void> {
     stdinBuffer = lines.pop() ?? ''
     for (const line of lines) {
       if (!line.trim()) continue
-      let command: { type?: string; payload?: string; requestId?: string; accessToken?: string }
+      let value: unknown
       try {
-        command = JSON.parse(line) as typeof command
+        value = JSON.parse(line)
       } catch {
-        // Ignore malformed input lines.
+        process.stderr.write('[pi-sidecar] ignored a command line that is not JSON\n')
         continue
       }
-      void handleCommand(command)
+      const command = sidecarCommandSchema.safeParse(value)
+      if (!command.success) {
+        // A rejected run must fail visibly; the desktop is waiting for it to settle.
+        const type = value && typeof value === 'object' ? (value as { type?: unknown }).type : undefined
+        process.stderr.write(`[pi-sidecar] rejected an invalid ${typeof type === 'string' ? type : 'unknown'} command\n`)
+        if (type === 'run') emit({ type: 'process_error', error: 'Invalid agent invocation command.' })
+        continue
+      }
+      void handleCommand(command.data)
     }
   })
 
-  async function handleCommand(command: { type?: string; payload?: string; requestId?: string; accessToken?: string }): Promise<void> {
+  async function handleCommand(command: SidecarCommand): Promise<void> {
     if (command.type === 'mcp_oauth_token_response') {
-      const parsed = mcpOAuthTokenResponseSchema.safeParse(command)
-      if (parsed.success) tokenRequests.get(parsed.data.requestId)?.(parsed.data.accessToken)
+      tokenRequests.get(command.requestId)?.(command.accessToken)
       return
     }
     if (command.type === 'abort') {
@@ -145,8 +152,6 @@ async function main(): Promise<void> {
       }
       return
     }
-
-    if (command.type !== 'run' || typeof command.payload !== 'string') return
 
     // A new run supersedes any previous one.
     currentAbort?.abort()

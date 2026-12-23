@@ -6,8 +6,9 @@ import {
   type LocalRunResult,
   type RunInput,
   type RunStatus,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import type { LocalAgentActivity, LocalAgentRun } from '../persistence/eventStore'
+import { lastRunActivitySequence, readRunActivity } from './runActivityLog'
 
 export interface LocalRunRepository {
   admitAgentRun(run: LocalAgentRun): Promise<void>
@@ -82,6 +83,11 @@ export class LocalAgentExecutor {
     return this.repository.agentActivityAfter(runId, afterSequence, limit)
   }
 
+  /** The run's whole recorded activity after `afterSequence`, however many pages it spans. */
+  activity(runId: string, afterSequence = 0): Promise<LocalAgentActivity[]> {
+    return readRunActivity(this.repository, runId, afterSequence)
+  }
+
   run(runId: string): Promise<LocalAgentRun | null> {
     return this.repository.agentRun(runId)
   }
@@ -137,9 +143,18 @@ export class LocalAgentExecutor {
   ): Promise<LocalRunResult> {
     await this.repository.beginAgentAttempt(input.runId, this.now())
     try {
+      // The store numbers a run's activity. A runner counts from one in every attempt,
+      // so a resumed run continues after what its earlier attempt recorded.
+      // Read beside the runner's start, which must not wait: every append waits for it.
+      const recorded = lastRunActivitySequence(this.repository, input.runId)
+      recorded.catch(() => undefined)
+      let reportedCount = 0
       const result = parseLocalRunResult(await this.runner(input, {
         signal: controller.signal,
-        onActivity: async (event) => {
+        onActivity: async (reported) => {
+          // Counted before the first await so concurrent reports keep their order.
+          const position = reportedCount += 1
+          const event: ActivityEvent = { ...reported, sequence: await recorded + position }
           await this.repository.appendAgentActivity(input.runId, event, this.now())
           await options.onActivity?.(event)
         },

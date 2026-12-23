@@ -1,20 +1,23 @@
 import { Type } from '@earendil-works/pi-ai'
 import { defineTool, type ToolDefinition } from '@forage/pi-runtime'
-import { extensionToolResultSchema } from '@forage/agent-runtime'
+import { extensionToolResultSchema } from '@forage/agent-contracts'
 import type { OutlineImage } from '@forage/pi-runtime'
-import type { ExtensionRuntimeLog, LoadedForageExtension } from '@forage/extension-host'
+import type { ExtensionRunParticipant, ExtensionRuntimeLog } from '@forage/extension-host'
 
 export interface ExtensionToolAdapterOptions {
   images?: Map<string, OutlineImage>
   signal: AbortSignal
-  secrets?: Readonly<Record<string, Readonly<Record<string, string | undefined>>>>
   onProgress?: (installationId: string, extensionId: string, toolId: string, progress: unknown) => void
   onLog?: (entry: ExtensionRuntimeLog) => void
 }
 
-/** Private adapter: Forage extensions never receive Pi session or tool objects. */
+/**
+ * Private adapter: Forage extensions never receive Pi session or tool objects, and this module
+ * never receives extension code or secrets. A run passes participants backed by an isolated
+ * worker; the call crosses that process boundary inside `executeTool`.
+ */
 export function adaptExtensionTools(
-  extensions: readonly LoadedForageExtension[],
+  extensions: readonly ExtensionRunParticipant[],
   allowedToolIds: ReadonlySet<string>,
   options: ExtensionToolAdapterOptions,
 ): ToolDefinition[] {
@@ -34,7 +37,6 @@ export function adaptExtensionTools(
         const combined = signal ? AbortSignal.any([options.signal, signal]) : options.signal
         const rawResult = await extension.executeTool(tool.id, input, {
           signal: combined,
-          secrets: options.secrets?.[installationId],
           onProgress: (progress) => options.onProgress?.(installationId, extensionId, tool.id, progress),
           onLog: options.onLog,
         })

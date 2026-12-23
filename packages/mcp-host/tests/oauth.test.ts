@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { authorizeMcp, refreshMcpCredential, McpOAuthError } from '../src/oauth'
 import { oauthDestination, oauthFetch, publicAddress } from '../src/oauthFetch'
 import { connectMcp } from '../src/index'
-import { mcpConnectionSchema, mcpServerConfigSchema, selectMcpSnapshot, type McpOAuthCredential } from '@forage/agent-runtime'
+import { mcpConnectionSchema, mcpServerConfigSchema, selectMcpSnapshot, type McpOAuthCredential } from '@forage/agent-contracts'
 import { discoverOAuthServerInfo } from '@modelcontextprotocol/client'
 
 const cleanup: Array<() => Promise<void>> = []

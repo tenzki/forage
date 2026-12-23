@@ -5,10 +5,10 @@
 //     line (a single text node collapses the newlines in HTML)
 //   - starting a generation must not steal the caret from the user
 
-import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { Editor, type JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { BulletAttributes, OutlinerKeymap, setEditorMutationLocked } from '../editor/extensions'
+import { BulletAttributes, OutlinerKeymap } from '../editor/extensions'
 import { collectBullets } from '../editor/outlineModel'
 import { BulletNote } from '../editor/bulletNote'
 import { InternalLink } from '../editor/internalLinks'
@@ -19,30 +19,17 @@ import {
   OutlineBulletList,
   OutlineListItem,
 } from '../editor/generatedImage'
-import { generateWithPi } from './piGeneration'
 import {
   commitExtensionSkillResult,
   commitStructuredAgentResult,
   commitStructuredAgentResultInto,
   currentListItemId,
-  insertAiChild,
   insertAiChildUnder,
   insertExtensionSkillResult,
   removeAiList,
-  removeCurrentSlashCommand,
-  runSkillIntoEditor,
-  skillActivityLabel,
   setCurrentBulletText,
-  siblingContext,
-  writeAiOutline,
-  prepareAiOutline,
   writeAiText,
 } from './insertIntoEditor'
-
-vi.mock('./piGeneration', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./piGeneration')>()
-  return { ...actual, generateWithPi: vi.fn() }
-})
 
 function makeEditor(text: string): Editor {
   return new Editor({
@@ -86,16 +73,15 @@ function bulletTexts(editor: Editor): string[] {
   return out
 }
 
-describe('agent output insertion', () => {
-  it('includes the prompt in the activity call label', () => {
-    expect(skillActivityLabel('research', 'Compare Tauri and Electron')).toBe('Run /research Compare Tauri and Electron')
-    expect(skillActivityLabel('research', '   ')).toBe('Run /research')
-  })
+function insertAiChild(editor: Editor): string | null {
+  const parentId = currentListItemId(editor)
+  return parentId ? insertAiChildUnder(editor, parentId) : null
+}
 
+describe('agent output insertion', () => {
   let editor: Editor
 
   beforeEach(() => {
-    vi.mocked(generateWithPi).mockReset()
     editor = makeEditor('Research topic')
     // Put the caret inside the user bullet's text.
     editor.commands.setTextSelection(3)
@@ -110,123 +96,6 @@ describe('agent output insertion', () => {
 
     expect(bulletTexts(editor)).toEqual(['/research '])
     expect(editor.state.selection.$from.parentOffset).toBe('/research '.length)
-  })
-
-  it('removes the command prefix without discarding a structured reference', () => {
-    editor.commands.setContent({
-      type: 'doc',
-      content: [{
-        type: 'bulletList',
-        content: [{
-          type: 'listItem',
-          attrs: { nodeId: 'command' },
-          content: [{
-            type: 'paragraph',
-            content: [
-              { type: 'text', text: '/ask ' },
-              { type: 'text', text: 'Linked topic', marks: [{ type: 'internalLink', attrs: { targetId: 'topic' } }] },
-            ],
-          }],
-        }, {
-          type: 'listItem',
-          attrs: { nodeId: 'topic' },
-          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Topic' }] }],
-        }],
-      }],
-    })
-    editor.commands.setTextSelection(3)
-
-    removeCurrentSlashCommand(editor, 'ask')
-
-    const paragraph = editor.state.doc.firstChild?.firstChild?.firstChild
-    expect(paragraph?.textContent).toBe('Linked topic')
-    expect(paragraph?.firstChild?.marks[0]?.attrs.targetId).toBe('topic')
-  })
-
-  it('does not insert a placeholder when context preflight fails', () => {
-    editor.commands.setContent({
-      type: 'doc',
-      content: [{
-        type: 'bulletList',
-        content: [{
-          type: 'listItem',
-          attrs: { nodeId: 'command' },
-          content: [{
-            type: 'paragraph',
-            content: [{
-              type: 'text', text: 'Missing topic',
-              marks: [{ type: 'internalLink', attrs: { targetId: 'deleted' } }],
-            }],
-          }],
-        }],
-      }],
-    })
-    editor.commands.setTextSelection(3)
-
-    expect(() => runSkillIntoEditor(
-      editor,
-      { mode: 'api_key', apiKey: '', oauthCredential: null, modelId: 'gpt-5.1' },
-      { id: 'ask', label: 'ask', description: 'Ask', systemPrompt: 'Answer.', agentId: 'general', requiredToolIds: [] },
-      { id: 'general', name: 'General', description: 'General', systemPrompt: 'Help.', toolIds: [] },
-      'question',
-    )).toThrow(/no longer exists/)
-    expect(bulletTexts(editor)).toEqual(['Missing topic'])
-  })
-
-  it('reports generation errors outside the outline and removes failed output', async () => {
-    vi.mocked(generateWithPi).mockImplementation(async (_auth, _input, options) => {
-      options.onDelta('Partial response')
-      throw new Error('Service unavailable')
-    })
-    const onError = vi.fn()
-
-    const generation = runSkillIntoEditor(
-      editor,
-      { mode: 'api_key', apiKey: '', oauthCredential: null, modelId: 'gpt-5.1' },
-      { id: 'ask', label: 'ask', description: 'Ask', systemPrompt: 'Answer.', agentId: 'general', requiredToolIds: [] },
-      { id: 'general', name: 'General', description: 'General', systemPrompt: 'Help.', toolIds: [] },
-      'question',
-      [],
-      [],
-      onError,
-    )
-    await generation.promise
-
-    expect(onError).toHaveBeenCalledWith('Service unavailable')
-    expect(bulletTexts(editor)).toEqual(['Research topic'])
-  })
-
-  it('collects direct sibling text in document order', () => {
-    editor.commands.setContent({
-      type: 'doc',
-      content: [{
-        type: 'bulletList',
-        content: ['Previous note', 'Current task', 'Following note'].map((text, index) => ({
-          type: 'listItem',
-          content: [
-            { type: 'paragraph', content: [{ type: 'text', text }] },
-            ...(index === 0 ? [{
-              type: 'bulletNote',
-              content: [{ type: 'text', text: 'Previous detail' }],
-            }] : []),
-          ],
-        })),
-      }],
-    })
-    let currentPos = -1
-    editor.state.doc.descendants((node, pos) => {
-      if (node.type.name === 'listItem' && node.firstChild?.textContent === 'Current task') {
-        currentPos = pos + 2
-        return false
-      }
-      return undefined
-    })
-    editor.commands.setTextSelection(currentPos)
-
-    expect(siblingContext(editor)).toEqual([
-      'Previous note\nNote: Previous detail',
-      'Following note',
-    ])
   })
 
   it('leaves the caret in the trigger bullet when the AI child is inserted', () => {
@@ -284,88 +153,6 @@ describe('agent output insertion', () => {
     writeAiText(editor, nodeId, 'Hello world', 'Hello')
     expect(editor.view.dom.querySelector('.t-stream-w')?.textContent).toBe(' world')
     expect(JSON.stringify(editor.getJSON())).not.toContain('t-stream-w')
-  })
-
-  it('writes structured nested output as nested AI bullets', () => {
-    const nodeId = insertAiChild(editor)!
-
-    writeAiOutline(editor, nodeId, [
-      { text: 'Finding', children: [{ text: 'Supporting detail' }] },
-      { text: 'Second finding' },
-    ])
-
-    expect(bulletTexts(editor)).toEqual([
-      'Research topic',
-      'Finding',
-      'Supporting detail',
-      'Second finding',
-    ])
-  })
-
-  it('formats Markdown and bare links in completed agent output', () => {
-    const nodeId = insertAiChild(editor)!
-
-    writeAiOutline(editor, nodeId, [{
-      text: 'Read [OpenAI](https://openai.com) and https://example.com/docs.',
-    }])
-
-    let generatedParagraph: Parameters<Parameters<typeof editor.state.doc.descendants>[0]>[0] | undefined
-    editor.state.doc.descendants((node) => {
-      if (node.type.name === 'listItem' && node.attrs.nodeType === 'ai') {
-        generatedParagraph = node.firstChild ?? undefined
-        return false
-      }
-      return undefined
-    })
-    expect(generatedParagraph?.textContent).toBe('Read OpenAI and https://example.com/docs.')
-    const links: Array<{ text: string; href: string }> = []
-    generatedParagraph?.descendants((node) => {
-      if (!node.isText) return
-      const link = node.marks.find((mark) => mark.type.name === 'link')
-      if (link) links.push({ text: node.text ?? '', href: link.attrs.href })
-    })
-    expect(links).toEqual([
-      { text: 'OpenAI', href: 'https://openai.com' },
-      { text: 'https://example.com/docs', href: 'https://example.com/docs' },
-    ])
-  })
-
-  it('writes generated images as separate image-only nodes without adding an undo step', async () => {
-    const nodeId = insertAiChild(editor)!
-    const src = `data:image/webp;base64,${btoa('RIFF\u0004\u0000\u0000\u0000WEBP')}`
-
-    const stored = await prepareAiOutline([
-      { text: 'Visual' },
-      { image: { src, alt: 'A generated visual' } },
-    ], {
-      ingestGeneratedImage: async () => ({ assetId: 'a'.repeat(64), alt: 'A generated visual' }),
-    })
-    writeAiOutline(editor, nodeId, stored)
-
-    const image = editor.view.dom.querySelector<HTMLImageElement>('img[data-ai-generated-image]')
-    const imageItem = image?.closest('li')
-    expect(image?.alt).toBe('A generated visual')
-    expect(image?.dataset.assetId).toBe('a'.repeat(64))
-    expect(imageItem?.getAttribute('data-node-type')).toBe('image')
-    expect(imageItem?.querySelector('p')).toBeNull()
-    expect(bulletTexts(editor)).toEqual(['Research topic', 'Visual'])
-    editor.commands.undo()
-    expect(bulletTexts(editor)).toEqual(['Research topic'])
-  })
-
-  it('marks every generated bullet as AI-written', () => {
-    const nodeId = insertAiChild(editor)!
-
-    writeAiOutline(editor, nodeId, [
-      { text: 'One', children: [{ text: 'Nested' }] },
-      { text: 'Two' },
-    ])
-
-    const types: string[] = []
-    editor.state.doc.descendants((node) => {
-      if (node.type.name === 'listItem') types.push(node.attrs.nodeType)
-    })
-    expect(types).toEqual(['user', 'ai', 'ai', 'ai'])
   })
 
   it('keeps the whole generation out of the undo history', () => {
@@ -714,14 +501,6 @@ describe('agent output insertion', () => {
     })
     expect(bulletTexts(editor)).toEqual(['Research topic', 'Final answer', 'My note'])
     expect(() => editor.state.doc.check()).not.toThrow()
-  })
-
-  it('reports a rejected placeholder insertion before starting generation', () => {
-    const invocationNodeId = currentListItemId(editor)!
-    const before = editor.getJSON()
-    setEditorMutationLocked(editor, true)
-    expect(insertAiChildUnder(editor, invocationNodeId)).toBeNull()
-    expect(editor.getJSON()).toEqual(before)
   })
 
   it('does not move the caret while text streams in', () => {

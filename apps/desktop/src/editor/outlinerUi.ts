@@ -4,18 +4,14 @@ import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { isCanonicalDailyDate } from '@forage/document'
 import { editorPaneId } from './documentAccess'
+import { outlineEvents } from './outlineEvents'
+import { paneNavigationMeta, sharedActivityMeta } from './transactionMeta'
 import {
   collectBullets,
   reorderBullet,
   toggleBulletCompleted,
   type MovePlacement,
 } from './outlineModel'
-
-export const OUTLINER_NODE_MENU_EVENT = 'outliner-node-menu'
-export const OUTLINER_POINTER_DRAG_EVENT = 'outliner-pointer-drag'
-export const OUTLINER_OPEN_TRASH_EVENT = 'outliner-open-trash'
-export const OUTLINER_OPEN_SEARCH_EVENT = 'outliner-open-search'
-export const OUTLINER_DAILY_DATE_EVENT = 'outliner-daily-date'
 
 export interface DailyDateRequest {
   sourcePaneId?: string
@@ -65,7 +61,6 @@ const activityMeta = 'agentActivity'
 const hideCompletedMeta = 'hideCompleted'
 const navigateBackMeta = 'navigateBack'
 const navigateForwardMeta = 'navigateForward'
-const paneNavigationMeta = 'foragePaneNavigation'
 interface PaneNavigation { zoom: (nodeId: string | null) => void; back: () => boolean; forward: () => boolean }
 const paneNavigations = new WeakMap<Editor, PaneNavigation>()
 const pointerDragCleanup = new WeakMap<Editor, Set<() => void>>()
@@ -74,10 +69,9 @@ export function registerPaneNavigation(editor: Editor, navigation: PaneNavigatio
   return () => { paneNavigations.delete(editor) }
 }
 export function syncPaneNavigation(editor: Editor, zoomId: string | null, backStack: Array<string | null>, forwardStack: Array<string | null>): void {
-  editor.view.dispatch(editor.state.tr.setMeta(paneNavigationMeta, { zoomId, backStack, forwardStack }))
+  editor.view.dispatch(paneNavigationMeta.set(editor.state.tr, { zoomId, backStack, forwardStack }))
 }
 
-export const SHARED_ACTIVITY_META = 'forageSharedActivity'
 export function isSharedActivityTransaction(transaction: Transaction): boolean {
   return transaction.getMeta(uiKey)?.type === activityMeta
 }
@@ -272,9 +266,7 @@ function clearPointerDrag(state: PointerDragState, button: HTMLButtonElement): v
 }
 
 function emitPointerDrag(detail: PointerDragEventDetail): void {
-  window.dispatchEvent(new CustomEvent<PointerDragEventDetail>(OUTLINER_POINTER_DRAG_EVENT, {
-    detail,
-  }))
+  outlineEvents.emit('pointerDrag', detail)
 }
 
 function installPointerDrag(button: HTMLButtonElement, editor: Editor, nodeId: string): void {
@@ -400,9 +392,7 @@ function createMenuButton(editor: Editor, nodeId: string): HTMLButtonElement {
   button.addEventListener('click', (event) => {
     event.stopPropagation()
     const rect = button.getBoundingClientRect()
-    window.dispatchEvent(new CustomEvent<NodeMenuRequest>(OUTLINER_NODE_MENU_EVENT, {
-      detail: { nodeId, top: rect.bottom + 4, left: rect.left, sourcePaneId: editorPaneId(editor) },
-    }))
+    outlineEvents.emit('nodeMenu', { nodeId, top: rect.bottom + 4, left: rect.left, sourcePaneId: editorPaneId(editor) })
   })
   return button
 }
@@ -496,9 +486,7 @@ function createDailyDatePicker(editor: Editor, date: string, label: string): HTM
   input.addEventListener('change', (event) => {
     event.stopPropagation()
     if (!isCanonicalDailyDate(input.value) || input.value === date) return
-    window.dispatchEvent(new CustomEvent<DailyDateRequest>(OUTLINER_DAILY_DATE_EVENT, {
-      detail: { date: input.value, sourcePaneId: editorPaneId(editor) },
-    }))
+    outlineEvents.emit('dailyDate', { date: input.value, sourcePaneId: editorPaneId(editor) })
   })
 
   picker.append(icon, input)
@@ -641,9 +629,9 @@ export const OutlinerUi = Extension.create({
             agentActivity: {},
           }),
           apply: (transaction, previous) => {
-            const navigation = transaction.getMeta(paneNavigationMeta) as Pick<OutlinerUiState, 'zoomId' | 'backStack' | 'forwardStack'> | undefined
+            const navigation = paneNavigationMeta.get(transaction)
             if (navigation) return { ...previous, ...navigation }
-            const shared = transaction.getMeta(SHARED_ACTIVITY_META) as OutlinerUiState['agentActivity'] | undefined
+            const shared = sharedActivityMeta.get(transaction)
             if (shared) previous = { ...previous, agentActivity: shared }
             const meta = transaction.getMeta(uiKey) as
               | { type: string; nodeId?: string | null; query?: string; hideCompleted?: boolean; activity?: AgentActivity | null }

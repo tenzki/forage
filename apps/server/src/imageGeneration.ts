@@ -1,12 +1,15 @@
 import { verifyAssetBytes, type AssetStorage } from './assets.js'
 import type { ResolvedModelCredential } from './credentialService.js'
-import type { BoundPrincipal, ServerRepository } from './repository.js'
+import type { AssetCatalog, BoundPrincipal } from './repository.js'
+
+/** Deadline for one image generation request. */
+export const IMAGE_REQUEST_DEADLINE_MS = 5 * 60_000
 import { ProviderError } from './transcript.js'
 
 const MAX_IMAGE_RESPONSE_CHARACTERS = 7_100_000
 
 interface ImageGeneratorOptions {
-  repository: ServerRepository
+  repository: Pick<AssetCatalog, 'initiateAsset' | 'completeAsset'>
   storage: AssetStorage
   principal: BoundPrincipal
   credential: ResolvedModelCredential
@@ -30,7 +33,7 @@ export class OpenAIImageAssetGenerator {
       throw new ProviderError('unsupported_tool', 'Server image generation requires an enrolled OpenAI API key.', false)
     }
     const response = await this.fetch(this.options.endpoint ?? 'https://api.openai.com/v1/images/generations', {
-      method: 'POST', signal, redirect: 'error',
+      method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(IMAGE_REQUEST_DEADLINE_MS)]), redirect: 'error',
       headers: {
         authorization: `Bearer ${this.options.credential.apiKey}`,
         'content-type': 'application/json', accept: 'application/json',

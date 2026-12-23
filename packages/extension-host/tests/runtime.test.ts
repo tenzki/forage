@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionConfiguration, ExtensionSourceConfiguration } from '@forage/agent-runtime'
+import type { ExtensionConfiguration, ExtensionSourceConfiguration } from '@forage/agent-contracts'
 import { inventoryExtensions } from '../src/inventory'
 import { ExtensionRevisionRegistry, createLocalExtensionSnapshot, verifyLocalExtensionSnapshot } from '../src/snapshot'
 import {

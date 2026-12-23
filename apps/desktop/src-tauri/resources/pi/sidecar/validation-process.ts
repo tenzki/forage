@@ -6,7 +6,7 @@ import {
   type ExtensionCatalogEntry,
   type ExtensionDiagnostic,
   type ExtensionSourceConfiguration,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 const MAX_OUTPUT = 256_000
 const TERMINATION_GRACE_MS = 250

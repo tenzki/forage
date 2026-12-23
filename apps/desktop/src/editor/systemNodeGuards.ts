@@ -1,10 +1,11 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-export const SYSTEM_TITLE_UPDATE_META = 'forageSystemTitleUpdate'
-export const SYSTEM_MAINTENANCE_META = 'forageSystemMaintenance'
-export const SYSTEM_NODE_TRASH_META = 'forageSystemNodeTrash'
-export const SYSTEM_NODE_REJECTION_EVENT = 'forage-system-node-rejected'
-export const SYSTEM_NODE_REJECTION_MESSAGE = 'Inbox and Daily Notes titles are protected.'
+import { systemMaintenanceMeta, systemNodeTrashMeta, systemTitleUpdateMeta } from './transactionMeta'
+
+// Raw keys for callers that set the metadata themselves; prefer the typed accessors.
+export const SYSTEM_TITLE_UPDATE_META = systemTitleUpdateMeta.key
+export const SYSTEM_MAINTENANCE_META = systemMaintenanceMeta.key
+export const SYSTEM_NODE_TRASH_META = systemNodeTrashMeta.key
 
 export type StructuralAction = 'move' | 'trash' | 'purge' | 'restore' | 'duplicate' | 'convert' | 'replace'
 

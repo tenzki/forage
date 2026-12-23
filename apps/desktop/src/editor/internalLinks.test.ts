@@ -8,9 +8,9 @@ import {
   createAndInsertInternalLink,
   insertInternalLink,
   InternalLink,
-  OUTLINE_INTERNAL_LINK_EVENT,
 } from './internalLinks'
 import { collectBullets } from './outlineModel'
+import { outlineEvents } from './outlineEvents'
 
 function item(id: string, text: string, targetId?: string) {
   return {
@@ -62,11 +62,11 @@ describe('internal outline links', () => {
     expect(collectBacklinks(editor.state.doc, 'beta').map(({ source }) => source.id)).toEqual(['alpha'])
 
     const listener = vi.fn()
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    const stopListening = outlineEvents.on('internalLink', listener)
     editor.view.dom.querySelector('a[data-internal-node-id="beta"]')
       ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect((listener.mock.calls[0][0] as CustomEvent).detail.targetId).toBe('beta')
-    window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    expect(listener.mock.calls[0][0].targetId).toBe('beta')
+    stopListening()
   })
 
   it('can create a root item while inserting a link to its new stable id', () => {
@@ -94,12 +94,12 @@ describe('internal outline links', () => {
     })
     editors.push(editor)
     const listener = vi.fn()
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    const stopListening = outlineEvents.on('internalLink', listener)
     const anchor = editor.view.dom.querySelector<HTMLAnchorElement>('a[data-internal-node-id="deleted"]')
 
     expect(editor.view.dom.querySelector('.internal-link-broken')).toBeTruthy()
     anchor?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     expect(listener).not.toHaveBeenCalled()
-    window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    stopListening()
   })
 })

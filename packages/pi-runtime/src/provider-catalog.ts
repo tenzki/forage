@@ -3,7 +3,7 @@ import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter'
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import { MODEL_PROVIDERS, type ModelProvider, type ProviderCapability } from '@forage/agent-runtime'
+import { MODEL_PROVIDERS, type ModelProvider, type ProviderCapability } from '@forage/agent-contracts'
 
 export const providerFactories = {
   anthropic: anthropicProvider,

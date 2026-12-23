@@ -51,7 +51,7 @@ describe('System One extension configuration', () => {
   })
 
   it('derives category tags from labels and limits tag output to classification and Noul', () => {
-    const classification = {
+    const classification: ExtensionJsonObject = {
       ...baseConfiguration,
       kind: 'choice-classification', output: 'tag', minimum_probability: 0.6,
       categories: [

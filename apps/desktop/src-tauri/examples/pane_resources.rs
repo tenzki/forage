@@ -4,9 +4,9 @@ fn main() {
     use tauri::{LogicalPosition, LogicalSize, WebviewBuilder, WebviewUrl, WindowBuilder};
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
-    let app=tauri::Builder::default().manage(forage_lib::page_peek::PageRegistry::default())
+    let app=tauri::Builder::default().manage(forage_lib::page::peek::PageRegistry::default())
       .plugin(tauri_plugin_store::Builder::new().build())
-      .invoke_handler(|invoke| { if !forage_lib::trusted_webview(invoke.message.webview_ref().label()) { invoke.resolver.reject("app commands are not available to this webview"); return true; } false })
+      .invoke_handler(forage_lib::invoke_handler)
       .setup(|app| {
         let window=WindowBuilder::new(app,"main").title("Forage production Page verification").inner_size(1000.0,650.0).build()?;
         let main=window.add_child(WebviewBuilder::new("main",WebviewUrl::External("about:blank".parse()?)),LogicalPosition::new(0.0,0.0),LogicalSize::new(1000.0,650.0))?;
@@ -14,8 +14,8 @@ fn main() {
           let web=&*platform.inner().cast::<objc2_web_kit::WKWebView>();
           web.loadHTMLString_baseURL(&objc2_foundation::NSString::from_str("<body><script>window.commands=[];addEventListener('forage-pane-command',e=>commands.push(e.detail))</script>"),None);
         })?;
-        forage_lib::shortcuts_key::install(app.handle());
-        forage_lib::shortcuts_key::workspace_shortcuts_set_active(true,Some("outline".into()));
+        forage_lib::page::shortcuts::install(app.handle());
+        forage_lib::page::shortcuts::WorkspaceShortcuts::of(app.handle()).set_active(true, Some("outline".into()));
         let app=app.handle().clone();
         tauri::async_runtime::spawn(async move {
           let result=tokio::time::timeout(std::time::Duration::from_secs(45),verification::run(&app)).await;
@@ -32,51 +32,18 @@ fn main() {
     panic!("macOS native resources probe");
 }
 #[cfg(target_os = "macos")]
+#[path = "support/mod.rs"]
+mod support;
+#[cfg(target_os = "macos")]
 mod verification {
-    use block2::RcBlock;
-    use forage_lib::page_peek::*;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{MainThreadMarker, NSError, NSPoint, NSString};
+    use crate::support::{javascript, page_server, require};
+    use forage_lib::page::peek::*;
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
     use objc2_web_kit::WKWebView;
     use serde_json::{json, Value};
     use std::time::Duration;
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot;
-    async fn javascript(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
-        let view = app.get_webview(label).ok_or("Missing native page")?;
-        let script = format!("JSON.stringify({script})");
-        let (done, received) = oneshot::channel();
-        view.with_webview(move |platform| {
-            // Callback may only be called once, and never outlives its channel.
-            let done = std::cell::Cell::new(Some(done));
-            let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                let result = if !error.is_null() || value.is_null() {
-                    Err("WebKit JavaScript evaluation failed".to_string())
-                } else {
-                    // SAFETY: JSON.stringify returns an NSString through WebKit's
-                    // completion callback. This fixture never returns another type.
-                    let text = unsafe { &*value.cast::<NSString>() }.to_string();
-                    serde_json::from_str(&text).map_err(|error| error.to_string())
-                };
-                if let Some(done) = done.take() {
-                    let _ = done.send(result);
-                }
-            });
-            // SAFETY: with_webview runs on the main thread with a live WKWebView.
-            unsafe {
-                let web = &*platform.inner().cast::<WKWebView>();
-                web.evaluateJavaScript_completionHandler(
-                    &NSString::from_str(&script),
-                    Some(&callback),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), received)
-            .await
-            .map_err(|_| "JavaScript evaluation timed out".to_string())?
-            .map_err(|_| "JavaScript evaluation callback dropped".to_string())?
-    }
 
     async fn post(
         app: &AppHandle,
@@ -106,13 +73,6 @@ mod verification {
         Ok(())
     }
 
-    fn require(ok: bool, message: &str) -> Result<(), String> {
-        if ok {
-            Ok(())
-        } else {
-            Err(message.into())
-        }
-    }
     async fn ready(app: &AppHandle, label: &str, path: &str) -> Result<(), String> {
         for _ in 0..100 {
             if javascript(app, label, "document.body?.dataset.page || null").await? == path {
@@ -121,25 +81,6 @@ mod verification {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
         Err(format!("Page {label} did not reach {path}"))
-    }
-    fn server() -> Result<String, String> {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let address = listener.local_addr().map_err(|e| e.to_string())?;
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buffer = [0; 8192];
-                let n = stream.read(&mut buffer).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..n]);
-                let path = request.split_whitespace().nth(1).unwrap_or("/");
-                let html = format!(
-                    r#"<!doctype html><title>{path}</title><style>body{{margin:0}}.grid{{display:grid;grid-template-columns:repeat(2,1fr)}}@media(max-width:400px){{.grid{{grid-template-columns:1fr}}}}</style><body data-page="{path}"><div class=grid><p>left</p><p>right</p></div><a href="/next" id=next>Next</a><input id=input><p id=body tabindex=0>Page body</p><button id=count onclick='this.textContent=Number(this.textContent)+1'>0</button>"#
-                );
-                let response=format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",html.len(),html);
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        Ok(format!("http://{address}"))
     }
     fn bounds(x: f64, clip_x: f64, clip_width: f64) -> PeekBounds {
         PeekBounds {
@@ -179,7 +120,7 @@ mod verification {
         received.await.map_err(|e| e.to_string())?
     }
     pub async fn run(app: &AppHandle) -> Result<Vec<Value>, String> {
-        let base = server()?;
+        let base = page_server()?;
         let a = page_peek_create(app.clone(), "pane-a".into()).await?;
         let b = page_peek_create(app.clone(), "pane-b".into()).await?;
         let al = app.state::<PageRegistry>().get(&a)?.label.clone();
@@ -294,11 +235,11 @@ mod verification {
             javascript(app, &al, "document.body.dataset.page").await? == "/next",
             "Forbidden navigation escaped URL guard",
         )?;
-        javascript(app,&al,"(() => {window.__TAURI_INTERNALS__.invoke('page_peek_close',{resourceId:'bogus'}).then(()=>window.denied=false,()=>window.denied=true);return true})()").await?;
+        javascript(app,&al,"(() => {window.__TAURI_INTERNALS__.invoke('page_peek_close',{resourceId:'bogus'}).then(()=>window.denied=false,error=>window.denied=error==='app commands are not available to this webview');return true})()").await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
         require(
             javascript(app, &al, "window.denied").await? == true,
-            "Remote page gained app command access",
+            "Remote page did not receive the production webview denial",
         )?;
         javascript(app,&al,"(() => {window.__TAURI_INTERNALS__.invoke('plugin:store|get',{rid:0,key:'secret'}).then(()=>window.pluginDenied=false,()=>window.pluginDenied=true);return true})()").await?;
         tokio::time::sleep(Duration::from_millis(100)).await;

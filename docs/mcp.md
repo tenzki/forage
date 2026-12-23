@@ -118,7 +118,7 @@ The backend reads configuration and discovers tools at startup. Restart it after
 - Discovery is bounded to 256 tools and 250,000 characters of metadata per connection; input schemas are bounded to 32,000 characters and reject external references. Existing agent policy limits still apply: at most 64 selected tools. Discovery never sends the whole inventory to the model automatically.
 - Connections and discovery have a 20-second deadline, individual calls have a 60-second deadline, transport responses are bounded to 2 MB, and result text is truncated before reaching the model.
 - Connections are owned by each run and closed on completion, failure, or cancellation. The run loads current validated definitions for admitted remote names, verifies the connection binding, and exposes only approved tools. Missing tools or changed bindings fail before execution; description/schema changes do not.
-- Backend MCP execution requires the Pi engine. MCP tools are not loaded as Forage extensions or as Pi packages.
+- Backend MCP tools run through the shared Pi turn. MCP tools are not loaded as Forage extensions or as Pi packages.
 
 ## External effects and retries
 

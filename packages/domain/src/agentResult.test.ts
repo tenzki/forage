@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Transform } from '@tiptap/pm/transform'
-import { applySerializedSteps, captureStepBatch, createOutlineSchema, queryCanonicalOutline } from '../../document/src'
+import { applySerializedSteps, captureStepBatch, createOutlineSchema, queryCanonicalOutline } from '@forage/document'
 import { createInitialOutlineState, parseEventEnvelope, replayOutlineEvents, type EventEnvelope, type OutlineState } from './index'
 
 function item(nodeId: string, text: string, children: unknown[] = []) {

@@ -10,8 +10,9 @@
     "test": "vitest run --config vitest.config.ts --reporter=verbose"
   },
   "dependencies": {
-    "@forage/agent-runtime": "workspace:*",
-    "@forage/extension-api": "workspace:*"
+    "@forage/agent-contracts": "workspace:*",
+    "@forage/extension-api": "workspace:*",
+    "@forage/pi-runtime": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

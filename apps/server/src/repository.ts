@@ -1,21 +1,26 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import {
-  canonicalJson,
-  parseEventEnvelope,
-  reduceOutlineEvent,
-  sha256Hex,
-  type EventEnvelope,
-  type OutlineState,
-} from '@forage/domain'
+import { canonicalJson, sha256Hex, type EventEnvelope, type OutlineState } from '@forage/domain'
 import type { NotesCreateRequest, NotesCreateResponse } from '@forage/protocol'
 import { createOutlineSchema, findSystemNode, queryCanonicalOutline } from '@forage/document'
-import { InMemoryAgentStore, type AgentStore, type CallTurnEntries } from './agentStore.js'
-import type { AgentDefinition, LocalRunResult, StructuredResultV1 } from '@forage/agent-runtime'
+import { InMemoryAgentStore, type AgentRunResult, type AgentStore, type CallTurnEntries } from './agentStore.js'
 import {
-  isLocalAnswerResult, localAnswerResultSchema, requireStructuredResultV1, resolveEffectiveToolIds, type RunInput,
-} from '@forage/agent-runtime'
-import { captureFacts, resolveAutomationMatches, type DispatcherClassifier } from './automation.js'
-import { getProviderModels } from '@forage/pi-runtime'
+  isLocalAnswerResult, localAnswerResultSchema, type LocalRunResult, type McpConnection,
+} from '@forage/agent-contracts'
+import { RepositoryError, hiddenResourceError } from './errors.js'
+import { planCapture, planCaptureReplay } from './domain/capture.js'
+import { planAutomationAdmissions } from './domain/automation.js'
+import { assetIdsReferencedBy, planEventAcceptance, type Acknowledgement } from './domain/acceptance.js'
+import {
+  placeableResult, planPlacement, planResultCommit, requireCommitOwnership, resultImageAssetIds,
+} from './domain/result.js'
+import {
+  NOTE_PROJECTOR_SCHEMA_VERSION, noteProjectionsFromState, referencedAssetIds, requireLiveCanonicalNode,
+} from './domain/outline.js'
+
+export { RepositoryError } from './errors.js'
+export {
+  NOTE_PROJECTOR_SCHEMA_VERSION, noteProjectionsFromState, referencedAssetIds, requireCompatibleEvent, sameEventContent,
+} from './domain/outline.js'
 
 export type TokenScope = 'notes:create' | 'sync' | 'agents:read' | 'agents:execute' | 'agents:manage'
 
@@ -57,66 +62,70 @@ export interface AssetRecord {
   completed: boolean
 }
 
-export class RepositoryError extends Error {
-  constructor(
-    public readonly code:
-      | 'authentication_required' | 'authorization_denied' | 'upgrade_required' | 'conflict' | 'idempotency_conflict'
-      | 'outline_not_synchronized' | 'source_missing' | 'source_trashed' | 'target_missing' | 'target_trashed'
-      | 'configuration_unavailable' | 'configuration_conflict' | 'compute_unavailable'
-      | 'capability_unavailable' | 'projection_rebuilding' | 'worker_unavailable'
-      | 'conversation_unavailable',
-    message: string,
-    public readonly recoveryAction?: string,
-  ) {
-    super(message)
-  }
+/**
+ * The outcome of a push, decided under the outline lock. `replayed` means every event was
+ * accepted earlier and nothing was written; `rebase_required` means the batch is stale.
+ */
+export type PushOutcome =
+  | { status: 'accepted' | 'replayed'; acknowledgements: Acknowledgement[]; currentRevision: number }
+  | { status: 'rebase_required'; currentRevision: number }
+
+export type AgentResultCommit =
+  | ({ placement: 'placed' } & AgentRunResult)
+  | { placement: 'unplaced'; reason: string }
+  | { placement: 'answered' }
+
+/** Resolves a bearer secret to the principal it authenticates, for one required scope. */
+export interface TokenAuthenticator {
+  authenticate(secret: string, scope: TokenScope): Promise<Principal>
 }
 
-export interface ServerRepository {
+/** The authoritative outline: its event stream, document state, and the writes agents make to it. */
+export interface OutlineSyncStore {
   readonly instanceId: string
-  readonly agentStore: AgentStore
   ready(): Promise<boolean>
-  authenticate(secret: string, scope: TokenScope): Promise<Principal>
   claimOutline(principal: Principal, input: { outlineId: string; name: string }): Promise<{ outlineId: string; state: 'seeding' | 'ready' }>
   seedOutline(principal: BoundPrincipal, state: OutlineState): Promise<{ outlineId: string; revision: number; integrityHash: string }>
   outlineState(outlineId: string): Promise<'seeding' | 'ready'>
   currentRevision(outlineId: string): Promise<number>
-  createNote(principal: BoundPrincipal, key: string, input: NotesCreateRequest): Promise<CreateNoteResult>
   eventsAfter(outlineId: string, revision: number, limit: number): Promise<EventEnvelope[]>
   checkpoint(outlineId: string): Promise<{
     id: string; outlineId: string; documentVersion: number; schemaEpoch: number
     revision: number; integrityHash: string; state: OutlineState
   }>
-  acceptEvents(principal: BoundPrincipal, baseRevision: number, events: EventEnvelope[]): Promise<Array<{ eventId: string; revision: number }>>
-  initiateAsset(principal: BoundPrincipal, input: Omit<AssetRecord, 'ownerId' | 'storageKey' | 'completed'>): Promise<AssetRecord>
-  completeAsset(principal: BoundPrincipal, assetId: string, storageKey: string): Promise<AssetRecord>
-  asset(principal: BoundPrincipal, assetId: string): Promise<AssetRecord>
+  /** Accepts a pushed batch, or reports that it replays earlier events or is stale. */
+  acceptEvents(principal: BoundPrincipal, baseRevision: number, events: EventEnvelope[]): Promise<PushOutcome>
   runAdmissionContext(principal: BoundPrincipal, sourceNodeId: string, targetParentId: string): Promise<{
     sourceText: string; context: string[]; baseRevision: number
   }>
   /** The canonical outline for admission checks that need more than the invocation's ancestors. */
   canonicalOutline(outlineId: string): Promise<ReturnType<typeof queryCanonicalOutline>>
+  searchOutline(outlineId: string, query: string, limit?: number): Promise<Array<{ nodeId: string; text: string }>>
+  noteIndexStatus(outlineId: string): Promise<{ ready: boolean; sourceRevision: number; schemaVersion: number }>
   /**
    * Settle a run: place a structured result (replacing the call's previous version for a
    * later turn), retain it unplaced, or store a reply's answer. A call's turn entries are
    * stored in the same transaction as the outcome.
    */
-  commitAgentResult(runId: string, workerId: string, result: LocalRunResult, turn?: CallTurnEntries): Promise<
-    | { placement: 'placed'; firstRevision: number; lastRevision: number; rootNoteIds: string[] }
-    | { placement: 'unplaced'; reason: string }
-    | { placement: 'answered' }
-  >
-  searchOutline(outlineId: string, query: string, limit?: number): Promise<Array<{ nodeId: string; text: string }>>
-  noteIndexStatus(outlineId: string): Promise<{ ready: boolean; sourceRevision: number; schemaVersion: number }>
-  placeAgentResult(principal: BoundPrincipal, runId: string, targetNodeId: string): Promise<{
-    firstRevision: number; lastRevision: number; rootNoteIds: string[]
-  }>
+  commitAgentResult(runId: string, workerId: string, result: LocalRunResult, turn?: CallTurnEntries): Promise<AgentResultCommit>
+  placeAgentResult(principal: BoundPrincipal, runId: string, targetNodeId: string): Promise<AgentRunResult>
 }
 
-export interface DispatcherAgentContext {
-  ownerId: string
-  outlineId: string
-  agent: AgentDefinition
+/** Metadata for content-addressed assets; the bytes live in `AssetStorage`. */
+export interface AssetCatalog {
+  initiateAsset(principal: BoundPrincipal, input: Omit<AssetRecord, 'ownerId' | 'storageKey' | 'completed'>): Promise<AssetRecord>
+  completeAsset(principal: BoundPrincipal, assetId: string, storageKey: string): Promise<AssetRecord>
+  asset(principal: BoundPrincipal, assetId: string): Promise<AssetRecord>
+}
+
+/** External note capture. */
+export interface NotesStore {
+  createNote(principal: BoundPrincipal, key: string, input: NotesCreateRequest): Promise<CreateNoteResult>
+}
+
+/** Everything one server backend provides. Consumers should depend on the narrowest port they need. */
+export interface ServerRepository extends TokenAuthenticator, OutlineSyncStore, AssetCatalog, NotesStore {
+  readonly agentStore: AgentStore
 }
 
 interface TokenRecord extends Omit<Principal, 'outlineId'> {
@@ -157,27 +166,21 @@ export class InMemoryServerRepository implements ServerRepository {
   private readonly supportedAgentToolIds: string[]
   private readonly mcpInventory: McpConnection[]
   private readonly credentialAvailable: (ownerId: string, outlineId: string, credentialId: string) => Promise<boolean>
-  private readonly dispatcherForAgent?: (context: DispatcherAgentContext) => Promise<DispatcherClassifier | undefined>
   private readonly agentMaxAttempts: number
-  private readonly onAutomationError?: (error: unknown) => void
 
   constructor(options: {
     instanceId?: string
     supportedAgentToolIds?: string[]
     mcpInventory?: McpConnection[]
     credentialAvailable?: (ownerId: string, outlineId: string, credentialId: string) => Promise<boolean>
-    dispatcherForAgent?: (context: DispatcherAgentContext) => Promise<DispatcherClassifier | undefined>
     agentMaxAttempts?: number
-    onAutomationError?: (error: unknown) => void
   } = {}) {
     this.instanceId = options.instanceId ?? `instance_${randomUUID()}`
     this.agentStore = new InMemoryAgentStore()
     this.supportedAgentToolIds = options.supportedAgentToolIds ?? []
     this.mcpInventory = options.mcpInventory ?? []
     this.credentialAvailable = options.credentialAvailable ?? (async () => false)
-    this.dispatcherForAgent = options.dispatcherForAgent
     this.agentMaxAttempts = options.agentMaxAttempts ?? 3
-    this.onAutomationError = options.onAutomationError
   }
 
   async ready(): Promise<boolean> { return true }
@@ -199,7 +202,7 @@ export class InMemoryServerRepository implements ServerRepository {
     }
     if (this.outlineId) {
       if (this.outlineId !== input.outlineId || principal.outlineId !== this.outlineId) {
-        throw new RepositoryError('conflict', 'This server already holds an outline.')
+        throw new RepositoryError('outline_already_seeded', 'This server already holds an outline.')
       }
       return { outlineId: this.outlineId, state: this.outlineStateValue }
     }
@@ -228,7 +231,7 @@ export class InMemoryServerRepository implements ServerRepository {
       if (this.seedIntegrityHash === integrityHash) {
         return { outlineId: this.outlineId, revision: 0, integrityHash }
       }
-      throw new RepositoryError('conflict', 'This outline has already been seeded.')
+      throw new RepositoryError('outline_already_seeded', 'This outline has already been seeded.')
     }
     const inbox = findSystemNode(createOutlineSchema().nodeFromJSON(state.doc), 'inbox')
     if (!inbox) throw new RepositoryError('conflict', 'The seed document has no Inbox node.')
@@ -282,98 +285,55 @@ export class InMemoryServerRepository implements ServerRepository {
     this.requireOutline(principal.outlineId)
     const requestHash = await sha256Hex(canonicalJson(input))
     const recordKey = `${principal.tokenId}:${key}`
-    const existing = this.idempotency.get(recordKey)
-    if (existing) {
-      if (existing.requestHash !== requestHash) {
-        throw new RepositoryError('idempotency_conflict', 'The idempotency key was already used with different input.')
-      }
-      return { response: structuredClone(existing.response), replayed: true }
-    }
-    const canonicalInbox = findSystemNode(createOutlineSchema().nodeFromJSON(this.state!.doc), 'inbox')
-    if (!canonicalInbox) throw new RepositoryError('conflict', 'The canonical Inbox is unavailable.')
-    const parentId = input.parentId ?? canonicalInbox.id
-    requireLiveCanonicalNode(queryCanonicalOutline(this.state!), parentId, 'target')
-
-    const noteId = `note_${randomUUID()}`
-    const eventId = `event_${randomUUID()}`
-    const createdAt = new Date().toISOString()
-    const automaticRuns = parentId === canonicalInbox.id
-      ? await this.automaticAdmissions(noteId, input, this.revision + 1).catch((error: unknown) => {
-        this.onAutomationError?.(error)
-        return []
-      })
-      : []
-    const event = parseEventEnvelope({
-      id: eventId, outlineId: principal.outlineId, actorId: principal.ownerId,
-      deviceId: `api_${principal.tokenId}`, type: 'note.created', eventVersion: 1,
-      documentVersion: 1, schemaEpoch: 1, baseRevision: this.revision,
-      revision: this.revision + 1, origin: 'notes_api', occurredAt: createdAt,
-      payload: { noteId, parentId, text: input.text, source: input.source, clientCreatedAt: input.clientCreatedAt },
+    const replay = planCaptureReplay(this.idempotency.get(recordKey), requestHash)
+    if (replay) return { response: replay, replayed: true }
+    const plan = planCapture({
+      state: this.state!, currentRevision: this.revision, documentVersion: 1, schemaEpoch: 1,
+      principal, request: input, noteId: `note_${randomUUID()}`, eventId: `event_${randomUUID()}`,
+      createdAt: new Date().toISOString(),
     })
-    this.revision += 1
-    this.events.push(event)
-    this.state = reduceOutlineEvent(this.state!, event)
-    this.notes.set(noteId, { id: noteId, parentId, text: input.text, deleted: false })
-    const response: NotesCreateResponse = { noteId, eventId, revision: this.revision, parentId, origin: 'notes_api', createdAt }
-    this.idempotency.set(recordKey, { requestHash, response: structuredClone(response) })
-    for (const admission of automaticRuns) await this.agentStore.admitRun(admission)
-    return { response, replayed: false }
+    const context = plan.inboxCapture ? await this.agentStore.automationContext(this.outlineId) : null
+    const automation = planAutomationAdmissions({
+      context, capture: { noteId: plan.noteId, text: input.text, ...(input.source ? { source: input.source } : {}) },
+      baseRevision: plan.revision,
+      environment: {
+        ownerId: this.ownerId, outlineId: this.outlineId, supportedToolIds: this.supportedAgentToolIds,
+        mcpInventory: this.mcpInventory, maxAttempts: this.agentMaxAttempts,
+        credentialConnected: context ? await this.credentialAvailable(this.ownerId, this.outlineId, context.compute.credentialRef) : false,
+        newRunId: () => `run_${randomUUID()}`,
+      },
+    })
+    // The note, its fixed-skill runs and any classification job land together.
+    for (const admission of automation.admissions) await this.agentStore.admitRun(admission)
+    if (automation.classification) {
+      await this.agentStore.enqueueClassification({
+        ownerId: this.ownerId, outlineId: this.outlineId, noteId: plan.noteId,
+        capture: { text: input.text, ...(input.source ? { source: input.source } : {}) },
+        policyRevision: automation.classification.policyRevision, baseRevision: plan.revision,
+        maxAttempts: this.agentMaxAttempts,
+      })
+    }
+    this.applyEvents([plan.event], plan.state, plan.revision)
+    this.idempotency.set(recordKey, { requestHash, response: structuredClone(plan.response) })
+    return { response: plan.response, replayed: false }
   }
 
-  private async automaticAdmissions(noteId: string, capture: NotesCreateRequest, baseRevision: number) {
-    const [configurationRevision, automationRevision] = await Promise.all([
-      this.agentStore.currentConfiguration(this.outlineId), this.agentStore.currentAutomation(this.outlineId),
-    ])
-    const computeRevision = await this.agentStore.currentComputeProfile(this.outlineId)
-    if (!configurationRevision || !automationRevision || !computeRevision) return []
-    const configuration = configurationRevision.configuration
-    const compute = computeRevision.profile
-    if (!getProviderModels(compute.provider).some((model) => model.id === compute.modelId)) return []
-    const matches = await resolveAutomationMatches(
-      automationRevision.policies,
-      captureFacts(capture.text, capture.source),
-      { text: capture.text, source: capture.source ?? {} },
-      async (agentId) => {
-        const agent = configuration.agents.find((candidate) => candidate.id === agentId)
-        if (!agent || !this.dispatcherForAgent) return undefined
-        if (!await this.credentialAvailable(this.ownerId, this.outlineId, compute.credentialRef)) return undefined
-        return this.dispatcherForAgent({ ownerId: this.ownerId, outlineId: this.outlineId, agent: { ...agent, modelId: compute.modelId, credentialRef: compute.credentialRef } })
-      },
-      AbortSignal.timeout(15_000),
-    )
-    const admissions: Array<Parameters<AgentStore['admitRun']>[0]> = []
-    for (const match of matches) {
-      const skill = configuration.skills.find((candidate) => candidate.id === match.skillId)
-      if (skill?.execution === 'extension') continue
-      const agent = skill ? configuration.agents.find((candidate) => candidate.id === skill.agentId) : undefined
-      const credentialRef = compute.credentialRef
-      if (!skill || !agent || !await this.credentialAvailable(this.ownerId, this.outlineId, credentialRef)) continue
-      const resolvedAgent = { ...agent, modelId: compute.modelId, credentialRef }
-      let effectiveToolIds: string[]
-      try {
-        effectiveToolIds = resolveEffectiveToolIds({
-          agentToolIds: resolvedAgent.toolIds, requiredToolIds: skill.requiredToolIds,
-          globallyEnabledToolIds: configuration.globallyEnabledToolIds,
-          policyAllowedToolIds: configuration.globallyEnabledToolIds,
-          executorSupportedToolIds: this.supportedAgentToolIds,
-        })
-      } catch { continue }
-      const input: RunInput = {
-        version: 1, runtime: 'pi-durable', runId: `run_${randomUUID()}`, executionMode: 'server', outlineId: this.outlineId,
-        source: { nodeId: noteId, text: capture.text, ...(capture.source ? { properties: capture.source } : {}) },
-        target: { parentId: noteId }, baseRevision, configurationRevision: configuration.revision,
-        credentialRef, computeProfile: structuredClone(compute), agent: resolvedAgent, skill, effectiveToolIds,
-        mcpSnapshot: selectMcpSnapshot(this.mcpInventory, effectiveToolIds),
-        prompt: 'Process this Inbox capture using the selected skill.', context: [capture.text],
-        customTools: configuration.customTools,
-      }
-      admissions.push({
-        input, ownerId: this.ownerId, trigger: 'inbox_automation',
-        triggerIdentity: `capture:${noteId}:policy:${automationRevision.policies.revision}:skill:${skill.id}`,
-        policyId: match.policyId, maxAttempts: this.agentMaxAttempts,
-      })
-    }
-    return admissions
+  private applyEvents(events: EventEnvelope[], state: OutlineState, revision: number): void {
+    this.events.push(...events)
+    this.state = state
+    this.revision = revision
+    this.rebuildNoteIndex()
+  }
+
+  private completedAssetIds(ownerId: string, assetIds: string[]): Set<string> {
+    return new Set(assetIds.filter((assetId) => {
+      const record = this.assets.get(assetId)
+      return Boolean(record?.completed && record.ownerId === ownerId)
+    }))
+  }
+
+  private head() {
+    return { state: this.state!, currentRevision: this.revision, documentVersion: 1, schemaEpoch: 1 }
   }
 
   async eventsAfter(outlineId: string, revision: number, limit: number): Promise<EventEnvelope[]> {
@@ -390,33 +350,17 @@ export class InMemoryServerRepository implements ServerRepository {
     }
   }
 
-  async acceptEvents(principal: BoundPrincipal, baseRevision: number, events: EventEnvelope[]) {
+  async acceptEvents(principal: BoundPrincipal, baseRevision: number, events: EventEnvelope[]): Promise<PushOutcome> {
     this.requireOutline(principal.outlineId)
-    if (baseRevision !== this.revision) throw new RepositoryError('conflict', 'rebase_required')
-    const acknowledgements: Array<{ eventId: string; revision: number }> = []
-    let changed = false
-    for (const candidate of events) {
-      const duplicate = this.events.find((event) => event.id === candidate.id)
-      if (duplicate) {
-        if (!sameEventContent(duplicate, candidate)) {
-          throw new RepositoryError('conflict', `Event id ${candidate.id} was reused with different content.`)
-        }
-        acknowledgements.push({ eventId: duplicate.id, revision: duplicate.revision! })
-        continue
-      }
-      requireCompatibleEvent(candidate)
-      this.requireCompletedAssets(principal, candidate)
-      this.revision += 1
-      const accepted = parseEventEnvelope({
-        ...candidate, outlineId: principal.outlineId, baseRevision: this.revision - 1, revision: this.revision,
-      })
-      this.events.push(accepted)
-      this.state = reduceOutlineEvent(this.state!, accepted)
-      changed = true
-      acknowledgements.push({ eventId: accepted.id, revision: this.revision })
-    }
-    if (changed) this.rebuildNoteIndex()
-    return acknowledgements
+    const ids = new Set(events.map((event) => event.id))
+    const plan = planEventAcceptance({
+      outlineId: principal.outlineId, ...this.head(), baseRevision, candidates: events,
+      existing: new Map(this.events.filter((event) => ids.has(event.id)).map((event) => [event.id, event])),
+      completedAssetIds: this.completedAssetIds(principal.ownerId, assetIdsReferencedBy(events)),
+    })
+    if (plan.status !== 'accepted') return plan
+    if (plan.accepted.length) this.applyEvents(plan.accepted, plan.state, plan.currentRevision)
+    return { status: 'accepted', acknowledgements: plan.acknowledgements, currentRevision: plan.currentRevision }
   }
 
   async initiateAsset(
@@ -482,75 +426,57 @@ export class InMemoryServerRepository implements ServerRepository {
     return { ready: this.noteProjectorRevision === this.revision, sourceRevision: this.noteProjectorRevision, schemaVersion: NOTE_PROJECTOR_SCHEMA_VERSION }
   }
 
-  async commitAgentResult(runId: string, workerId: string, result: LocalRunResult, turn?: CallTurnEntries) {
-    const run = await this.agentStore.getRun(this.outlineId, runId)
-    if (!run) throw new RepositoryError('authorization_denied', 'The requested resource is unavailable.')
+  async commitAgentResult(runId: string, workerId: string, result: LocalRunResult, turn?: CallTurnEntries): Promise<AgentResultCommit> {
     if (isLocalAnswerResult(result)) {
       if (!turn) throw new RepositoryError('conflict', 'An answer settles a conversation turn.')
       await this.agentStore.completeAnswer(runId, workerId, localAnswerResultSchema.parse(result), turn)
-      return { placement: 'answered' as const }
+      return { placement: 'answered' }
     }
-    const materializable = requireStructuredResultV1(result)
+    const materializable = placeableResult(result)
     await this.agentStore.persistOutput(runId, workerId, `result:${runId}`, materializable)
-    const target = queryCanonicalOutline(this.state!).resolve(run.input.target.parentId)
-    if (target.state !== 'live') {
-      await this.agentStore.completeUnplaced(runId, workerId, `target_${target.state}`, turn)
-      return { placement: 'unplaced' as const, reason: `target_${target.state}` }
-    }
-    const ownership = await this.agentStore.renewLease(runId, workerId, new Date(), 60_000)
-    if (!ownership.owned) throw new RepositoryError('conflict', 'Run lease was lost.')
-    if (ownership.cancelRequested) throw new RepositoryError('conflict', 'Run cancellation was requested.')
-    const nodes = assignResultNodeIds(materializable.nodes, runId)
-    const rootNoteIds = nodes.filter((node) => node.type === 'text').map((node) => node.nodeId)
-    if (!rootNoteIds.length) throw new RepositoryError('conflict', 'Structured result must contain a text root.')
-    const provenance = { runId, skillId: run.skillId, sourceNodeId: run.input.source.nodeId, sourceUrls: materializable.sources.map((source) => source.url).slice(0, 20) }
+    const run = await this.agentStore.getRun(this.outlineId, runId)
+    if (!run) throw hiddenResourceError()
+    if (run.result) return { placement: 'placed', ...run.result }
+    requireCommitOwnership({ status: run.status, leaseOwner: run.leaseOwner, cancelRequested: run.cancelRequestedAt !== null }, workerId)
     const replaces = run.callId && run.callTurn && run.callTurn > 1
       ? await this.agentStore.latestCallVersion(run.outlineId, run.callId, run.callTurn)
       : null
-    const event = parseEventEnvelope({
-      id: `event_${randomUUID()}`, outlineId: run.outlineId, actorId: this.ownerId, deviceId: `agent_${this.instanceId}`,
-      type: 'agent.result_committed', eventVersion: replaces ? 2 : 1, documentVersion: 1, schemaEpoch: 1,
-      baseRevision: this.revision, revision: this.revision + 1, origin: 'agent', agentProvenance: provenance,
-      changeGroupId: `run_${runId}`.slice(0, 128), occurredAt: new Date().toISOString(),
-      payload: { runId, targetNodeId: run.input.target.parentId, nodes, sources: materializable.sources, ...(replaces ? { replaces } : {}) },
+    const plan = planResultCommit({
+      run: this.resultRun(run), result: materializable, targetNodeId: run.input.target.parentId, head: this.head(),
+      instanceId: this.instanceId, eventId: `event_${randomUUID()}`, occurredAt: new Date().toISOString(),
+      completedAssetIds: this.completedAssetIds(this.ownerId, resultImageAssetIds(materializable)), replaces,
     })
-    this.revision += 1
-    this.events.push(event)
-    this.state = reduceOutlineEvent(this.state!, event)
-    const settled = { firstRevision: this.revision, lastRevision: this.revision, rootNoteIds }
-    this.rebuildNoteIndex()
-    await this.agentStore.complete(runId, workerId, `result:${runId}`, settled, turn)
-    return { placement: 'placed' as const, ...settled }
+    if (plan.placement === 'unplaced') {
+      await this.agentStore.completeUnplaced(runId, workerId, plan.reason, turn)
+      return plan
+    }
+    await this.agentStore.complete(runId, workerId, `result:${runId}`, plan.settled, turn)
+    this.applyEvents([plan.event], plan.state, plan.settled.lastRevision)
+    return { placement: 'placed', ...plan.settled }
   }
 
-  async placeAgentResult(principal: BoundPrincipal, runId: string, targetNodeId: string) {
+  async placeAgentResult(principal: BoundPrincipal, runId: string, targetNodeId: string): Promise<AgentRunResult> {
     this.requireOutline(principal.outlineId)
     const run = await this.agentStore.getRun(principal.outlineId, runId)
-    const output = await this.agentStore.output(runId)
-    if (!run || !output) throw new RepositoryError('authorization_denied', 'The requested resource is unavailable.')
-    requireLiveCanonicalNode(queryCanonicalOutline(this.state!), targetNodeId, 'target')
-    if (run.result) return run.result
-    if (run.status !== 'completed_unplaced') throw new RepositoryError('conflict', 'Run output is not awaiting placement.')
-    const materializable = requireStructuredResultV1(output.result)
-    const nodes = assignResultNodeIds(materializable.nodes, runId)
-    const rootNoteIds = nodes.filter((node) => node.type === 'text').map((node) => node.nodeId)
-    if (!rootNoteIds.length) throw new RepositoryError('conflict', 'Structured result must contain a text root.')
-    const revision = this.revision + 1
-    const event = parseEventEnvelope({
-      id: `event_${randomUUID()}`, outlineId: run.outlineId, actorId: principal.ownerId, deviceId: `agent_${this.instanceId}`,
-      type: 'agent.result_committed', eventVersion: 1, documentVersion: 1, schemaEpoch: 1,
-      baseRevision: this.revision, revision, origin: 'agent',
-      agentProvenance: { runId, skillId: run.skillId, sourceNodeId: run.input.source.nodeId, sourceUrls: materializable.sources.map((source) => source.url) },
-      changeGroupId: `run_${runId}`.slice(0, 128), occurredAt: new Date().toISOString(),
-      payload: { runId, targetNodeId, nodes, sources: materializable.sources },
+    if (!run) throw hiddenResourceError()
+    const output = await this.agentStore.output(principal.outlineId, runId)
+    const plan = planPlacement({
+      run: { ...this.resultRun(run), status: run.status, result: run.result }, output, targetNodeId, head: this.head(),
+      instanceId: this.instanceId, eventId: `event_${randomUUID()}`, occurredAt: new Date().toISOString(),
+      completedAssetIds: this.completedAssetIds(this.ownerId, output ? resultImageAssetIds(output.result) : []),
     })
-    this.revision = revision
-    this.events.push(event)
-    this.state = reduceOutlineEvent(this.state!, event)
-    this.rebuildNoteIndex()
-    return this.agentStore.placeOutput(principal.outlineId, runId, output.resultIdentity, {
-      firstRevision: revision, lastRevision: revision, rootNoteIds,
-    })
+    if (plan.kind === 'already_placed') return plan.result
+    const placed = await this.agentStore.placeOutput(principal.outlineId, runId, plan.resultIdentity, plan.settled)
+    this.applyEvents([plan.event], plan.state, plan.settled.lastRevision)
+    return placed
+  }
+
+  private resultRun(run: { id: string; outlineId: string; skillId: string; input: { source: { nodeId?: string } } }) {
+    // This repository holds one owner, who owns every asset and is the actor of every agent event.
+    return {
+      id: run.id, outlineId: run.outlineId, ownerId: this.ownerId, skillId: run.skillId,
+      ...(run.input.source.nodeId ? { sourceNodeId: run.input.source.nodeId } : {}),
+    }
   }
 
   private rebuildNoteIndex(): void {
@@ -565,15 +491,6 @@ export class InMemoryServerRepository implements ServerRepository {
     this.noteProjectorRevision = this.revision
   }
 
-  private requireCompletedAssets(principal: Principal, event: EventEnvelope): void {
-    for (const assetId of referencedAssetIds(event.payload)) {
-      const record = this.assets.get(assetId)
-      if (!record || !record.completed || record.ownerId !== principal.ownerId) {
-        throw new RepositoryError('conflict', 'The event references an unavailable asset.')
-      }
-    }
-  }
-
   private requireOutline(outlineId: string): void {
     if (!this.outlineId || outlineId !== this.outlineId) {
       throw new RepositoryError('authorization_denied', 'The requested resource is unavailable.')
@@ -581,105 +498,10 @@ export class InMemoryServerRepository implements ServerRepository {
   }
 }
 
-export const NOTE_PROJECTOR_SCHEMA_VERSION = 1
-
-function assignResultNodeIds(nodes: StructuredResultV1['nodes'], runId: string, prefix = ''): Array<
-  | { type: 'text'; nodeId: string; text: string; children?: ReturnType<typeof assignResultNodeIds> }
-  | { type: 'image'; assetId: string; alt: string }
-> {
-  return nodes.map((node, index) => node.type === 'image' ? node : ({
-    type: 'text' as const,
-    nodeId: `note_${runId}_${prefix}${index}`.slice(0, 128),
-    text: node.text,
-    ...(node.children?.length ? { children: assignResultNodeIds(node.children, runId, `${prefix}${index}_`) } : {}),
-  }))
-}
-
-function canonicalNodeError(kind: 'source' | 'target', state: 'missing' | 'trashed'): RepositoryError {
-  const code = `${kind}_${state}` as 'source_missing' | 'source_trashed' | 'target_missing' | 'target_trashed'
-  return new RepositoryError(code, `The ${kind} node is ${state}.`, state === 'trashed' ? 'restore_or_choose_another' : 'choose_another')
-}
-
-function requireLiveCanonicalNode(
-  query: ReturnType<typeof queryCanonicalOutline>,
-  nodeId: string,
-  kind: 'source' | 'target',
-) {
-  const resolution = query.resolve(nodeId)
-  if (resolution.state !== 'live') throw canonicalNodeError(kind, resolution.state)
-  return resolution.node
-}
-
 function hashSecret(secret: string): string {
   return createHash('sha256').update(secret).digest('hex')
 }
 
-export function referencedAssetIds(value: unknown): string[] {
-  const found = new Set<string>()
-  const visit = (candidate: unknown): void => {
-    if (Array.isArray(candidate)) return candidate.forEach(visit)
-    if (!candidate || typeof candidate !== 'object') return
-    for (const [key, child] of Object.entries(candidate)) {
-      if (key === 'assetId' && typeof child === 'string') found.add(child)
-      else visit(child)
-    }
-  }
-  visit(value)
-  return [...found]
-}
-
-interface DocumentNodeJson {
-  type?: string
-  text?: string
-  attrs?: Record<string, unknown>
-  content?: DocumentNodeJson[]
-}
-
-function paragraphText(node: DocumentNodeJson): string {
-  const paragraph = (node.content ?? []).find((child) => child.type === 'paragraph')
-  return (paragraph?.content ?? []).map((child) => (typeof child.text === 'string' ? child.text : '')).join('')
-}
-
-/**
- * Derives the flat note projection from a document state. Server mode keeps this
- * projection beside the document so the notes API can resolve parents without
- * replaying ProseMirror.
- */
-export function noteProjectionsFromState(
-  state: OutlineState,
-): Array<{ id: string; parentId: string | null; text: string }> {
-  const notes: Array<{ id: string; parentId: string | null; text: string }> = []
-  const visit = (node: DocumentNodeJson, parentId: string | null): void => {
-    const nodeId = node.attrs?.nodeId
-    if (node.type === 'listItem' && typeof nodeId === 'string') {
-      notes.push({ id: nodeId, parentId, text: paragraphText(node) })
-      for (const child of node.content ?? []) visit(child, nodeId)
-      return
-    }
-    for (const child of node.content ?? []) visit(child, parentId)
-  }
-  visit(state.doc as DocumentNodeJson, null)
-  return notes
-}
-
 function hiddenAssetError(): RepositoryError {
-  return new RepositoryError('authorization_denied', 'The requested resource is unavailable.')
+  return hiddenResourceError()
 }
-
-export function requireCompatibleEvent(event: EventEnvelope, documentVersion = 1, schemaEpoch = 1): void {
-  if (event.eventVersion !== 1 || event.documentVersion !== documentVersion || event.schemaEpoch !== schemaEpoch) {
-    throw new RepositoryError('upgrade_required', 'The event or document version is not supported by this server.')
-  }
-}
-
-export function sameEventContent(left: EventEnvelope, right: EventEnvelope): boolean {
-  const content = (event: EventEnvelope) => canonicalJson({
-    id: event.id, outlineId: event.outlineId, actorId: event.actorId, deviceId: event.deviceId,
-    type: event.type, eventVersion: event.eventVersion, documentVersion: event.documentVersion,
-    schemaEpoch: event.schemaEpoch, origin: event.origin, occurredAt: event.occurredAt,
-    changeGroupId: event.changeGroupId, payload: event.payload,
-    agentProvenance: event.agentProvenance,
-  })
-  return content(left) === content(right)
-}
-import { selectMcpSnapshot, type McpConnection } from '@forage/agent-runtime'

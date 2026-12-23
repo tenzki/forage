@@ -9,7 +9,8 @@
 // no new network egress. Reader returns Markdown rather than raw HTML, which is
 // why this reads `Title:` headers instead of `<meta property="og:*">`.
 
-import { fetchWithTimeout, validatePublicWebUrl } from '../agent/tools'
+import { validatePublicWebUrl } from '../lib/url'
+import { fetchWithTimeout } from '../native/http'
 
 const MAX_TITLE = 120
 const MAX_DESCRIPTION = 200

@@ -183,8 +183,7 @@ it('reconnects cross-pane offline edits through the server API and projects a la
     expect(views.every((v) => v.state.doc.eq(coordinator.editor.state.doc))).toBe(true)
     offline = false
     await request('/api/v1/notes', { text: 'Concurrent server capture' }, bootstrap.apiToken)
-    const synchronize = () =>
-      session.synchronize((projection) => {
+    session.onProjection((projection) => {
         coordinator.editor.view.dispatch(
           coordinator.editor.state.tr
             .replaceWith(
@@ -194,7 +193,8 @@ it('reconnects cross-pane offline edits through the server API and projects a la
             )
             .setMeta('forageRemote', true),
         )
-      })
+    })
+    const synchronize = () => session.synchronize()
     const reconnected = await synchronize()
     expect(session.getSnapshot().syncState).toEqual({ kind: 'up-to-date', revision: 4 })
     expect(reconnected?.historyInvalidated).toBe(true)

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { credentialMetadataSchema, deviceAuthorizationStartResponseSchema, deviceAuthorizationStatusSchema, type CredentialMetadata } from '@forage/protocol'
 import { decryptSecret, encryptSecret, type EncryptedSecret, type EncryptionKey } from './credentialCrypto.js'
-import { apiKeyProviderSchema, validateProviderConnection, type ApiKeyProvider, type ModelProvider } from '@forage/agent-runtime'
+import { CredentialServiceError } from './errors.js'
+import { apiKeyProviderSchema, validateProviderConnection, type ApiKeyProvider, type ModelProvider } from '@forage/agent-contracts'
 
 type Provider = ModelProvider
 type Status = CredentialMetadata['status']
@@ -57,7 +58,7 @@ export class InMemoryProviderCredentialStore implements ProviderCredentialStore 
     await previous
     try {
       const record = this.records.get(id)
-      if (!record) throw new CredentialServiceError('authentication_required', 'Credential is unavailable.')
+      if (!record) throw new CredentialServiceError('credential_unavailable', 'Credential is unavailable.')
       const changed = await operation(structuredClone(record))
       this.records.set(id, structuredClone(changed.record))
       return changed.result
@@ -68,12 +69,10 @@ export class InMemoryProviderCredentialStore implements ProviderCredentialStore 
   }
 }
 
-export class CredentialServiceError extends Error {
-  constructor(public readonly code: 'authentication_required' | 'provider_rejected' | 'authorization_expired', message: string) {
-    super(message)
-    this.name = 'CredentialServiceError'
-  }
-}
+export { CredentialServiceError }
+
+/** Default deadline for one OAuth or provider validation request. */
+export const DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS = 15_000
 
 interface CodexSecret { kind: 'codex'; accessToken: string; refreshToken: string; accountId: string; expiresAt: string }
 interface ApiKeySecret { kind: 'api_key'; apiKey: string }
@@ -88,6 +87,8 @@ interface CredentialServiceOptions {
   encryptionKeys: EncryptionKey[]
   fetch?: typeof globalThis.fetch
   validateApiKey?: typeof validateProviderConnection
+  /** Deadline for each OAuth and provider validation request. */
+  requestTimeoutMs?: number
   oauth?: {
     deviceUrl: string
     deviceTokenUrl: string
@@ -110,7 +111,10 @@ export class ServerCredentialService {
   async enrollApiKey(ownerId: string, outlineId: string, apiKey: string, provider: ApiKeyProvider = 'openai', signal?: AbortSignal): Promise<CredentialMetadata> {
     apiKeyProviderSchema.parse(provider)
     if (apiKey.trim().length < 20) throw new CredentialServiceError('provider_rejected', 'Provider API key is invalid.')
-    await (this.options.validateApiKey ?? validateProviderConnection)(provider, apiKey, { fetch: this.fetch, signal })
+    const deadline = this.deadline()
+    await (this.options.validateApiKey ?? validateProviderConnection)(provider, apiKey, {
+      fetch: this.fetch, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    })
     signal?.throwIfAborted()
     const now = new Date().toISOString()
     const record: ProviderCredentialRecord = {
@@ -124,6 +128,7 @@ export class ServerCredentialService {
     const oauth = this.requireOauth()
     const response = await this.fetch(oauth.deviceUrl, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_id: oauth.clientId }),
+      signal: this.deadline(),
     })
     const body = await responseJson(response)
     if (!response.ok) throw new CredentialServiceError('provider_rejected', 'Device authorization could not be started.')
@@ -158,6 +163,7 @@ export class ServerCredentialService {
       const response = await this.fetch(oauth.deviceTokenUrl, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ device_auth_id: secret.deviceAuthId, user_code: secret.userCode }),
+        signal: this.deadline(),
       })
       const { text, json: body } = await readBody(response)
       if (!response.ok && isPendingApproval(response.status, text)) {
@@ -177,6 +183,7 @@ export class ServerCredentialService {
           code_verifier: requiredString(body, 'code_verifier'),
           redirect_uri: oauth.redirectUri,
         }).toString(),
+        signal: this.deadline(),
       })
       if (!exchange.ok) {
         const changed = { ...record, status: 'authentication_required' as const, encrypted: null, updatedAt: new Date().toISOString() }
@@ -191,7 +198,7 @@ export class ServerCredentialService {
     })
     if (status.state !== 'connected') return status
     const completed = await this.store.get(id)
-    if (!completed) throw new CredentialServiceError('authentication_required', 'Credential is unavailable.')
+    if (!completed) throw new CredentialServiceError('credential_unavailable', 'Credential is unavailable.')
     const enrolled = await this.store.enroll(completed)
     if (enrolled.id !== id) await this.disconnect(id, ownerId, outlineId)
     return deviceAuthorizationStatusSchema.parse({ ...status, credential: metadata(enrolled) })
@@ -217,6 +224,8 @@ export class ServerCredentialService {
         body: new URLSearchParams({
           grant_type: 'refresh_token', client_id: oauth.clientId, refresh_token: secret.refreshToken,
         }).toString(),
+        // The refresh runs under the credential's lock; a hung endpoint must release it.
+        signal: this.deadline(),
       })
       const body = await responseJson(response)
       if (!response.ok) {
@@ -236,7 +245,7 @@ export class ServerCredentialService {
 
   async metadata(id: string, ownerId: string, outlineId: string): Promise<CredentialMetadata> {
     const record = await this.store.get(id)
-    if (!record) throw new CredentialServiceError('authentication_required', 'Credential is unavailable.')
+    if (!record) throw new CredentialServiceError('credential_unavailable', 'Credential is unavailable.')
     this.requireOwner(record, ownerId, outlineId)
     return metadata(record)
   }
@@ -270,6 +279,9 @@ export class ServerCredentialService {
     return (await this.importCodexCredential(ownerId, outlineId, secret)).id
   }
 
+  private deadline(): AbortSignal {
+    return AbortSignal.timeout(this.options.requestTimeoutMs ?? DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS)
+  }
   private encrypt(secret: StoredSecret): EncryptedSecret { return encryptSecret(JSON.stringify(secret), this.options.encryptionKeys[0]!) }
   private decrypt(encrypted: EncryptedSecret): StoredSecret { return JSON.parse(decryptSecret(encrypted, this.options.encryptionKeys)) as StoredSecret }
   private requireOauth() {
@@ -277,7 +289,7 @@ export class ServerCredentialService {
     return this.options.oauth
   }
   private requireOwner(record: ProviderCredentialRecord, ownerId: string, outlineId: string): void {
-    if (record.ownerId !== ownerId || record.outlineId !== outlineId) throw new CredentialServiceError('authentication_required', 'Credential is unavailable.')
+    if (record.ownerId !== ownerId || record.outlineId !== outlineId) throw new CredentialServiceError('credential_unavailable', 'Credential is unavailable.')
   }
 }
 

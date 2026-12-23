@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import type { ActivityEvent, RunInput, RuntimeTool, UntrustedSourceMaterial } from '@forage/agent-runtime'
+import type { ActivityEvent, RunInput, RuntimeTool, UntrustedSourceMaterial } from '@forage/agent-contracts'
 import { UNAUTHORIZED_TOOL_MESSAGE, UNTRUSTED_MATERIAL_RULE, VERIFIED_CITATION_RULE } from '@forage/pi-runtime'
 import {
   fauxAssistantMessage, fauxText, fauxToolCall, scriptedModel, type Context, type FauxResponseStep,
@@ -37,7 +37,7 @@ function runInput(overrides: Partial<RunInput> = {}): RunInput {
 function webFetch(execute: RuntimeTool['execute'] = async (arguments_) => ({
   trust: 'untrusted', sourceType: 'webpage', canonicalUrl: String(arguments_.url), content: 'Page body',
 } satisfies UntrustedSourceMaterial)): RuntimeTool {
-  return { id: 'web_fetch', name: 'Read webpage', description: 'Reads a public webpage.', execute }
+  return { id: 'web_fetch', name: 'Read webpage', description: 'Reads a public webpage.', replay: 'safe', origin: 'builtin', execute }
 }
 
 function emitOutline(nodes: unknown[], sources: Array<{ url: string; label: string }> = []) {
@@ -118,7 +118,7 @@ describe('server Pi executor', () => {
         seen = context
         return emitOutline([{ text: 'No shell access' }])
       },
-    ], { tools: [webFetch(), { id: 'shell', name: 'Shell', description: 'Runs commands.', execute: shell }] })
+    ], { tools: [webFetch(), { id: 'shell', name: 'Shell', description: 'Runs commands.', replay: 'unsafe', origin: 'builtin', execute: shell }] })
 
     await expect(result).resolves.toMatchObject({ nodes: [{ text: 'No shell access' }] })
     expect(shell).not.toHaveBeenCalled()

@@ -1,5 +1,5 @@
-import { getVersion } from '@tauri-apps/api/app'
-import { isTauri } from '@tauri-apps/api/core'
+import { getVersion } from './native/app'
+import { isTauri } from './native/invoke'
 import application from '../package.json'
 
 export async function applicationVersion(): Promise<string> {

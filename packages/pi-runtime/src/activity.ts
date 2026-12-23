@@ -5,7 +5,7 @@ import {
   boundedSafeError,
   toolActivityDetail,
   type ActivityEvent,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { EMIT_OUTLINE_TOOL } from './emit-outline'
 
 type ActivityInput = Omit<ActivityEvent, 'id' | 'sequence'> & { id?: string }

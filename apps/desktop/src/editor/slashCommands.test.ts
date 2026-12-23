@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { SlashCommandDecorations } from './slashCommands'
+import { setSlashCommandSkillLabels, SlashCommandDecorations } from './slashCommands'
 
 function editorWithText(text: string): Editor {
   return new Editor({
@@ -14,10 +14,15 @@ function editorWithText(text: string): Editor {
 describe('slash command styling', () => {
   let editor: Editor | null = null
 
-  afterEach(() => editor?.destroy())
+  afterEach(() => {
+    editor?.destroy()
+    setSlashCommandSkillLabels([])
+  })
 
   it('styles a recognized command without changing its text', () => {
     editor = editorWithText('/research Workflowy competitors')
+    expect(editor.view.dom.querySelector('.outline-command')).toBeNull()
+    setSlashCommandSkillLabels(['research'], editor)
 
     const command = editor.view.dom.querySelector<HTMLElement>('.outline-command')
     expect(command?.textContent).toBe('/research')
@@ -38,5 +43,15 @@ describe('slash command styling', () => {
     editor = editorWithText('/unknown Keep this as plain text')
 
     expect(editor.view.dom.querySelector('.outline-command')).toBeNull()
+  })
+
+  it('styles a user-created skill once it is configured, and stops when it is removed', () => {
+    editor = editorWithText('/digest Weekly notes')
+    setSlashCommandSkillLabels(['research', 'digest'], editor)
+    expect(editor.view.dom.querySelector<HTMLElement>('.outline-command')?.dataset.command).toBe('digest')
+
+    setSlashCommandSkillLabels(['research'], editor)
+    expect(editor.view.dom.querySelector('.outline-command')).toBeNull()
+    expect(editor.state.doc.textContent).toBe('/digest Weekly notes')
   })
 })

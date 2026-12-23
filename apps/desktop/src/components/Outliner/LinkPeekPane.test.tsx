@@ -31,7 +31,6 @@ import * as externalLinks from '../../editor/externalLinks'
 import { fetchReaderDocument } from '../../editor/readerDocument'
 import { DocumentCoordinator } from '../../editor/DocumentCoordinator'
 import { findBullet, trashBullet } from '../../editor/outlineModel'
-import { OUTLINE_RUN_SKILL_EVENT } from '../../agent/skillRuns'
 import { LinkPeekPane } from './LinkPeekPane'
 
 function calls(command: string) {
@@ -242,8 +241,8 @@ describe('independent workspace web panes', () => {
     const item=(id:string,text:string)=>({type:'listItem',attrs:{nodeId:id},content:[{type:'paragraph',content:[{type:'text',text}]}]})
     const coordinator=new DocumentCoordinator({type:'doc',content:[{type:'bulletList',content:[item('source','Source'),item('other','Other')]}]})
     const first=coordinator.createView('first'), second=coordinator.createView('second')
-    const run=vi.fn(); window.addEventListener(OUTLINE_RUN_SKILL_EVENT,run)
-    const { unmount }=render(<LinkPeekPane paneId="web" editor={first} sourceNodeId="source" href="https://a.test" onClose={() => undefined}/>)
+    const run=vi.fn()
+    const { unmount }=render(<LinkPeekPane paneId="web" editor={first} sourceNodeId="source" href="https://a.test" onClose={() => undefined} onRunSkill={run}/>)
     act(() => { const bullet=findBullet(second.state.doc,'other')!; second.commands.setTextSelection(bullet.pos+2); coordinator.activate('second') })
     fireEvent.click(screen.getByRole('button',{name:'Clip to outline'}))
     expect(findBullet(coordinator.editor.state.doc,'source')!.node.textContent).toContain('a.test')
@@ -251,11 +250,12 @@ describe('independent workspace web panes', () => {
     const summary=screen.getByRole('button',{name:'Summarize into outline'}) as HTMLButtonElement
     expect(summary.disabled).toBe(false); fireEvent.click(summary)
     expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ skillId: expect.any(String), invocationNodeId: expect.any(String), prompt: expect.stringContaining('https://a.test') }))
     expect(findBullet(coordinator.editor.state.doc,'source')!.node.textContent).toContain('Summarize https://a.test')
     expect(first.state.doc.eq(second.state.doc)).toBe(true)
     act(() => { trashBullet(coordinator.editor,'source') })
     expect((screen.getByRole('button',{name:'Clip to outline'}) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText(/Original linking bullet unavailable/u)).toBeTruthy()
-    unmount(); window.removeEventListener(OUTLINE_RUN_SKILL_EVENT,run); coordinator.destroy()
+    unmount(); coordinator.destroy()
   })
 })

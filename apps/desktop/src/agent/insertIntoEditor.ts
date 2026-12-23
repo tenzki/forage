@@ -13,18 +13,7 @@ import type { Editor } from '@tiptap/react'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection, type Transaction } from '@tiptap/pm/state'
 import { closeHistory } from '@tiptap/pm/history'
-import { setAgentActivity } from '../editor/outlinerUi'
-import { documentEditor } from '../editor/documentAccess'
 import { newNodeId } from '../types/tree'
-import type { CodexAuthConfig } from './client'
-import type { AgentDefinition } from './definitions'
-import { resolveAgentContext } from './context'
-import { generateWithPi, type PiOutlineNode } from './piGeneration'
-import type { Skill } from './skills'
-import type { CustomHttpToolConfig } from './tools'
-import { buildOutlineSnapshot } from './outlineSnapshot'
-import type { ActivityReporter } from './activity'
-import { NativeAssetRepository } from '../persistence/assetStore'
 import type { GeneratedImageReference } from '../editor/generatedImage'
 import {
   parseStructuredResult,
@@ -33,50 +22,10 @@ import {
   type StructuredResultNode,
   type StructuredResultV2,
   type StructuredResultV2Node,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { clearStreamingText, showStreamingText, type StreamingTextRange } from '../editor/agentStreamingText'
 import { tagMatchesInText } from '../editor/tags'
-
-function contextText(item: ProseMirrorNode): string {
-  const title = item.firstChild?.textContent?.trim() ?? ''
-  let note = ''
-  item.forEach((child) => {
-    if (child.type.name === 'bulletNote') note = child.textContent.trim()
-  })
-  return note ? `${title}\nNote: ${note}`.trim() : title
-}
-
-/** Text of the listItems enclosing the cursor, outer-to-inner. */
-export function ancestorContext(editor: Editor): string[] {
-  const { $from } = editor.state.selection
-  const texts: string[] = []
-  for (let d = 1; d <= $from.depth; d++) {
-    const node = $from.node(d)
-    if (node.type.name === 'listItem') {
-      const text = contextText(node)
-      if (text) texts.push(text)
-    }
-  }
-  return texts
-}
-
-/** Text of direct siblings around the current bullet, in document order. */
-export function siblingContext(editor: Editor): string[] {
-  const { $from } = editor.state.selection
-  for (let depth = $from.depth; depth > 0; depth--) {
-    const current = $from.node(depth)
-    if (current.type.name !== 'listItem' || depth < 1) continue
-    const parentList = $from.node(depth - 1)
-    const texts: string[] = []
-    parentList.forEach((sibling) => {
-      if (sibling === current) return
-      const text = contextText(sibling)
-      if (text) texts.push(text)
-    })
-    return texts
-  }
-  return []
-}
+import { changeGroupMeta, excludeFromHistory, originMeta } from '../editor/transactionMeta'
 
 /** Find the listItem enclosing the cursor; returns its position + node. */
 function currentListItem(editor: Editor) {
@@ -117,32 +66,6 @@ export function setCurrentBulletText(
   editor.view.dispatch(tr)
 }
 
-/** Remove only the slash-command prefix, retaining structured links in the prompt. */
-export function removeCurrentSlashCommand(editor: Editor, label: string): void {
-  const item = currentListItem(editor)
-  if (!item) return
-  const paragraph = item.node.firstChild
-  const text = paragraph?.textContent ?? ''
-  const prefix = `/${label}`
-  if (!text.startsWith(prefix)) return
-  let prefixLength = prefix.length
-  while (/\s/.test(text[prefixLength] ?? '')) prefixLength += 1
-  const paragraphStart = item.pos + 2
-  const transaction = editor.state.tr.delete(paragraphStart, paragraphStart + prefixLength)
-  editor.view.dispatch(transaction)
-}
-
-/**
- * Insert a bulletList holding one empty AI bullet under the current listItem.
- * Returns the nodeId of that bullet, which identifies the list for later writes.
- * The selection is left untouched so the user keeps typing where they were.
- */
-export function insertAiChild(editor: Editor): string | null {
-  const li = currentListItem(editor)
-  if (!li) return null
-  return insertAiChildAt(editor, li.pos, li.node)
-}
-
 export function insertAiChildUnder(editor: Editor, parentNodeId: string, outputNodeId?: string): string | null {
   let parent: { pos: number; node: ProseMirrorNode } | null = null
   editor.state.doc.descendants((node, pos) => {
@@ -164,8 +87,8 @@ function insertAiChildAt(editor: Editor, parentPos: number, parentNode: ProseMir
   const insertPos = parentPos + parentNode.nodeSize - (hasChildList ? 2 : 1)
   const transaction = editor.state.tr.insert(insertPos,
     hasChildList ? item : editor.schema.nodes.bulletList.create(null, item))
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', nodeId)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, nodeId)
   editor.view.dispatch(transaction)
   // A locked editor can reject the transaction. Do not start a paid run against
   // an output placeholder that was never inserted.
@@ -217,9 +140,9 @@ export function removeAiList(editor: Editor, rootNodeId: string): void {
   if (!list) return
   const transaction = editor.state.tr
   for (const { from, to } of [...list.ranges].reverse()) transaction.delete(from, to)
-  transaction.setMeta('addToHistory', false)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', rootNodeId)
+  excludeFromHistory(transaction)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, rootNodeId)
   editor.view.dispatch(transaction)
   liveOutputIds.get(editor)?.delete(rootNodeId)
 }
@@ -274,9 +197,9 @@ export function takeAiOutput(editor: Editor, invocationNodeId: string): string[]
   const transaction = editor.state.tr
   // Delete back to front so earlier positions stay valid.
   for (const range of [...ranges].reverse()) transaction.delete(range.from, range.to)
-  transaction.setMeta('addToHistory', false)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', invocationNodeId)
+  excludeFromHistory(transaction)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, invocationNodeId)
   editor.view.dispatch(transaction)
   return lines
 }
@@ -351,8 +274,8 @@ export function replaceAiOutput(
   const transaction = editor.state.tr.replaceWith(from, target.pos + target.node.nodeSize - 1, content)
   // A revision is its own undo step, so one undo restores the previous version.
   closeHistory(transaction)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', `agent-result:${runId}`)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, `agent-result:${runId}`)
   editor.view.dispatch(transaction)
 
   const nodeIds = items
@@ -540,36 +463,6 @@ export interface GeneratedAssetIngestor {
   ingestGeneratedImage: (value: unknown) => Promise<GeneratedImageReference>
 }
 
-export async function prepareAiOutline(
-  nodes: PiOutlineNode[],
-  assets: GeneratedAssetIngestor = new NativeAssetRepository(),
-): Promise<StoredOutlineNode[]> {
-  return Promise.all(nodes.map(async (node): Promise<StoredOutlineNode> => {
-    if ('image' in node) return { image: await assets.ingestGeneratedImage(node.image) }
-    return {
-      text: node.text,
-      ...(node.children?.length ? { children: await prepareAiOutline(node.children, assets) } : {}),
-    }
-  }))
-}
-
-export function writeAiOutline(
-  editor: Editor,
-  rootNodeId: string,
-  nodes: StoredOutlineNode[],
-): void {
-  const list = findAiList(editor, rootNodeId)
-  if (!list || !nodes.length) return
-  const existingIds: string[] = []
-  list.node.forEach((child) => existingIds.push(child.attrs.nodeId))
-  let existingIndex = 0
-  const items = nodes.flatMap((node) => {
-    const nodeId = 'image' in node ? newNodeId() : existingIds[existingIndex++] ?? newNodeId()
-    return createAiOutlineItem(editor, node, nodeId)
-  })
-  replaceAiList(editor, list, items)
-}
-
 function createAiOutlineItem(editor: Editor, node: StoredOutlineNode, nodeId: string): ProseMirrorNode[] {
   const { schema } = editor
   if ('image' in node) {
@@ -619,8 +512,8 @@ export function commitStructuredAgentResult(
   if (prefixLength) transaction.delete(paragraphStart, paragraphStart + prefixLength)
   const insertPosition = transaction.mapping.map(originalInsertPosition, -1)
   transaction.insert(insertPosition, editor.schema.nodes.bulletList.create(null, items))
-  transaction.setMeta('forageOrigin', 'agent')
-  if (runId) transaction.setMeta('forageChangeGroup', `agent-result:${runId}`)
+  originMeta.set(transaction, 'agent')
+  if (runId) changeGroupMeta.set(transaction, `agent-result:${runId}`)
   editor.view.dispatch(transaction)
   const nodeIds = items
     .map((item) => item.attrs.nodeId)
@@ -843,8 +736,8 @@ export function insertExtensionSkillResult(
   const revealed = rootNodeIds.length ? rootNodeIds : inPlaceResultNodeIds(materializable)
   if (!transaction.docChanged) return revealed
   closeHistory(transaction)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', runId)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, runId)
   editor.view.dispatch(transaction)
   revealAgentResult(editor, revealed)
   return revealed
@@ -900,8 +793,8 @@ export function commitExtensionSkillResult(
   }
   // The result is always its own undo step, never merged with nearby typing.
   closeHistory(transaction)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', runId)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, runId)
   editor.view.dispatch(transaction)
   revealAgentResult(editor, revealed)
   return revealed
@@ -944,8 +837,8 @@ export function commitStructuredAgentResultInto(
   const transaction = editor.state.tr
   if (prefixLength) transaction.delete(target.pos + 2, target.pos + 2 + prefixLength)
   replaceAiListContent(transaction, list, items)
-  transaction.setMeta('forageOrigin', 'agent')
-  transaction.setMeta('forageChangeGroup', runId ? `agent-result:${runId}` : rootNodeId)
+  originMeta.set(transaction, 'agent')
+  changeGroupMeta.set(transaction, runId ? `agent-result:${runId}` : rootNodeId)
   editor.view.dispatch(transaction)
 
   const nodeIds = items
@@ -995,9 +888,9 @@ function replaceAiList(
 ): void {
   const tr = editor.state.tr
   replaceAiListContent(tr, list, items)
-  tr.setMeta('addToHistory', false)
-  tr.setMeta('forageOrigin', 'agent')
-  tr.setMeta('forageChangeGroup', list.rootNodeId)
+  excludeFromHistory(tr)
+  originMeta.set(tr, 'agent')
+  changeGroupMeta.set(tr, list.rootNodeId)
   editor.view.dispatch(tr)
   let outputs = liveOutputIds.get(editor)
   if (!outputs) liveOutputIds.set(editor, outputs = new Map())
@@ -1013,98 +906,4 @@ function replaceAiListContent(transaction: Transaction, list: AiList, items: Pro
     if (index > 0) transaction.delete(from, to)
     else transaction.replaceWith(from, to, list.wholeList ? list.node.type.create(list.node.attrs, items) : items)
   }
-}
-
-export interface Generation {
-  promise: Promise<void>
-  cancel: () => void
-}
-
-export function skillActivityLabel(skillLabel: string, prompt: string): string {
-  const trimmedPrompt = prompt.trim()
-  return `Run /${skillLabel}${trimmedPrompt ? ` ${trimmedPrompt}` : ''}`
-}
-
-/**
- * Run a skill, streaming its output into new AI bullets under the cursor.
- * Returns a handle whose cancel() aborts the in-flight request.
- */
-export function runSkillIntoEditor(
-  editor: Editor,
-  auth: CodexAuthConfig,
-  skill: Skill,
-  agent: AgentDefinition,
-  prompt: string,
-  enabledToolIds: string[] = [],
-  customTools: CustomHttpToolConfig[] = [],
-  onError?: (message: string) => void,
-  onActivity?: ActivityReporter,
-): Generation {
-  const controller = new AbortController()
-  const cancel = () => controller.abort()
-  const invocationNodeId = currentListItemId(editor)
-  if (!invocationNodeId) throw new Error('Could not find the skill invocation bullet.')
-
-  // Preflight must finish before creating output so invalid references and
-  // oversized context never leave an empty AI placeholder behind.
-  const context = resolveAgentContext(editor.state.doc, invocationNodeId)
-  const outlineSnapshot = JSON.stringify(buildOutlineSnapshot(editor.state.doc))
-  removeCurrentSlashCommand(editor, skill.label)
-  // Resolve the session authority before streaming or asynchronous asset work.
-  // The invocation was snapshotted from the source pane's local caret.
-  editor = documentEditor(editor)
-  const nodeId = insertAiChildUnder(editor, invocationNodeId)
-  if (!nodeId) throw new Error('Could not find a bullet to generate under.')
-  const activityId = `skill-${nodeId}`
-  const startedAt = Date.now()
-  let streamedText = ''
-  onActivity?.({
-    id: activityId,
-    phase: 'start',
-    kind: 'skill',
-    label: skillActivityLabel(skill.label, prompt),
-    detail: prompt || 'No additional prompt',
-  })
-
-  const promise = (async () => {
-    try {
-      setAgentActivity(editor, nodeId, ['Thinking…'], cancel)
-      await generateWithPi(
-        auth,
-        { skill, agent, prompt, context: context.lines, enabledToolIds, customTools, outlineSnapshot },
-        {
-          signal: controller.signal,
-          onDelta: (textSoFar) => {
-            setAgentActivity(editor, nodeId, [], cancel)
-            writeAiText(editor, nodeId, textSoFar, streamedText)
-            streamedText = textSoFar
-          },
-          onToolActivity: (notes) => setAgentActivity(editor, nodeId, notes, cancel),
-          onOutline: async (nodes) => {
-            setAgentActivity(editor, nodeId, [], cancel)
-            writeAiOutline(editor, nodeId, await prepareAiOutline(nodes))
-          },
-          onActivity: onActivity
-            ? (event) => onActivity({ ...event, callId: activityId })
-            : undefined,
-        },
-      )
-      setAgentActivity(editor, nodeId, null)
-      onActivity?.({ id: activityId, phase: 'complete', kind: 'skill', label: skillActivityLabel(skill.label, prompt), durationMs: Date.now() - startedAt })
-    } catch (e) {
-      setAgentActivity(editor, nodeId, null)
-      if (controller.signal.aborted) {
-        onActivity?.({ id: activityId, phase: 'cancelled', kind: 'skill', label: skillActivityLabel(skill.label, prompt), durationMs: Date.now() - startedAt })
-        writeAiText(editor, nodeId, '[cancelled]')
-      } else {
-        const message = e instanceof Error ? e.message : String(e)
-        onActivity?.({ id: activityId, phase: 'error', kind: 'skill', label: skillActivityLabel(skill.label, prompt), detail: message, durationMs: Date.now() - startedAt })
-        removeAiList(editor, nodeId)
-        if (onError) onError(message)
-        else throw e
-      }
-    }
-  })()
-
-  return { promise, cancel }
 }

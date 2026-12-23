@@ -7,7 +7,7 @@ import {
   parseStructuredResult,
   type ExtensionCatalogEntry,
   type ExtensionSourceConfiguration,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import type {
   ExtensionLogEntry,
   ExtensionProgress,
@@ -18,7 +18,8 @@ import type {
   ExtensionSkillResult,
   ExtensionSkillValidationInput,
 } from '@forage/extension-api'
-import { sanitizeExtensionText, type ExtensionRuntimeLog } from './runtime'
+import { sanitizeExtensionText, sanitizeExtensionValue } from './redaction'
+import type { ExtensionRuntimeLog } from './runtime'
 import type { ExtensionExecutorWorkerEvent, ExtensionExecutorWorkerRequest } from './executor-worker'
 
 const MAX_WORKER_OUTPUT = 1_000_000
@@ -161,7 +162,7 @@ export class NodeExtensionExecutorProcess {
       }
       if (event.type === 'log') {
         try {
-          const value = sanitizeObservable(event.value, secretValues) as ExtensionLogEntry
+          const value = sanitizeExtensionValue(event.value, secretValues) as ExtensionLogEntry
           const parsed = extensionLogEntrySchema.parse({ level: value.level, message: value.message, ...(value.data === undefined ? {} : { data: value.data }) })
           if (!execution.signal.aborted) execution.onLog?.({ ...parsed, installationId: selection.entry.source.installationId, extensionId: selection.entry.manifest!.id })
         } catch (error) {
@@ -172,7 +173,7 @@ export class NodeExtensionExecutorProcess {
       }
       if (event.type === 'progress') {
         try {
-          const parsed = extensionProgressSchema.parse(sanitizeObservable(event.value, secretValues))
+          const parsed = extensionProgressSchema.parse(sanitizeExtensionValue(event.value, secretValues))
           if (!execution.signal.aborted) execution.onProgress?.(parsed)
         } catch (error) {
           protocolError = invalidObservableError(error, secretValues)
@@ -280,16 +281,6 @@ export function credentialFreeExecutorEnvironment(source: NodeJS.ProcessEnv = pr
   return Object.fromEntries(allowed.flatMap((key) => source[key] === undefined ? [] : [[key, source[key]]]))
 }
 
-function sanitizeObservable(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') return sanitizeExtensionText(value, secrets)
-  if (Array.isArray(value)) return value.map((entry) => sanitizeObservable(entry, secrets))
-  if (!value || typeof value !== 'object') return value
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
-    sanitizeExtensionText(key, secrets),
-    sanitizeObservable(entry, secrets),
-  ]))
-}
-
 function parseValidationResult(value: unknown): ExtensionSkillConfigurationValidation {
   if (!value || typeof value !== 'object' || !('valid' in value) || typeof value.valid !== 'boolean') {
     throw new Error('Executor validation returned an invalid result.')
@@ -311,7 +302,8 @@ function parseValidationResult(value: unknown): ExtensionSkillConfigurationValid
   }
 }
 
-function scopeExecutorSecrets(
+/** The declared secret settings of one installation; anything undeclared is dropped. */
+export function scopeExecutorSecrets(
   entry: ExtensionCatalogEntry,
   values: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {

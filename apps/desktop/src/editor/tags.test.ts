@@ -4,10 +4,10 @@ import StarterKit from '@tiptap/starter-kit'
 import {
   activeTagAtSelection,
   collectTags,
-  OUTLINE_TAG_EVENT,
   TagDecorations,
   tagsInText,
 } from './tags'
+import { outlineEvents } from './outlineEvents'
 
 function pressBackspace(editor: Editor): boolean {
   const event = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
@@ -68,12 +68,13 @@ describe('outline tags', () => {
 
   it('emits a search event when a decorated tag is clicked', () => {
     const listener = vi.fn()
-    window.addEventListener(OUTLINE_TAG_EVENT, listener, { once: true })
+    const stopListening = outlineEvents.on('tag', listener)
 
     editor.view.dom.querySelector<HTMLElement>('.outline-tag')?.click()
 
     expect(listener).toHaveBeenCalledOnce()
-    expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({ tag: 'research' })
+    expect(listener.mock.calls[0][0]).toEqual({ tag: 'research' })
+    stopListening()
   })
 
   it('deletes a whole existing tag with Backspace, as one undo step', () => {

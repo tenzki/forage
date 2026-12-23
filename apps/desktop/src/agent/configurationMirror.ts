@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../native/invoke'
 import { canonicalJson, sha256Hex } from '@forage/domain'
 import {
   migrateAgentConfiguration,
@@ -6,7 +6,7 @@ import {
   supportedAgentConfigurationSchema,
   type PortableAgentConfiguration,
   type SupportedAgentConfiguration,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 export interface ConfigurationMirror {
   version: 1

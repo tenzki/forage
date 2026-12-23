@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { resolveResource } from '@tauri-apps/api/path'
-import type { ExtensionManagementResponse } from '@forage/agent-runtime'
+import { resolveResource } from '../native/paths'
+import type { ExtensionManagementResponse } from '@forage/agent-contracts'
 import imageManifest from '../../../../extensions/image-generation/forage.extension.json'
 import { suppliedExtensions as supplied } from '../../../../extensions/supplied'
 import { extensionToolOptions, statusLabel, useExtensionStore } from '../store/extensionStore'

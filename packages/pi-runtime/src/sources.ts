@@ -1,4 +1,4 @@
-import { normalizedSourceUrl } from '@forage/agent-runtime'
+import { normalizedSourceUrl } from '@forage/agent-contracts'
 
 export interface SourceReference {
   url: string

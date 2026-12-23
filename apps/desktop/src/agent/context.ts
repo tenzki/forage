@@ -3,7 +3,7 @@ import {
   extensionSkillContextSnapshotSchema,
   type ExtensionSkillContextNode,
   type ExtensionSkillContextSnapshot,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { collectInternalLinkReferences } from '../editor/internalLinks'
 
 export const AGENT_CONTEXT_MAX_NODES = 100

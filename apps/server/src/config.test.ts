@@ -48,16 +48,21 @@ describe('server configuration', () => {
     expect(() => loadServerConfig({ ...base, FORAGE_AGENT_ENCRYPTION_KEY: '1:not-base64' })).toThrow(/encryption/i)
   })
 
-  it('runs agents on Pi by default and accepts legacy as the rollback engine', () => {
+  it('refuses the removed legacy engine and accepts FORAGE_AGENT_ENGINE only as pi or unset', () => {
     const base = {
       DATABASE_URL: 'postgres://localhost/forage', FORAGE_INSTANCE_ID: 'instance-1', FORAGE_ASSET_DIR: '/tmp/assets',
       FORAGE_AGENT_ENCRYPTION_KEY: `1:${Buffer.alloc(32, 3).toString('base64')}`,
     }
-    expect(loadServerConfig(base).agent.engine).toBe('pi')
-    const legacy = loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'legacy' })
-    expect(legacy.agent.engine).toBe('legacy')
-    expect(publicConfigForLogging(legacy)).toContain('"agentEngine":"legacy"')
-    expect(() => loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'openai' })).toThrow(/pi or legacy/)
+    expect(() => loadServerConfig(base)).not.toThrow()
+    expect(() => loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'pi' })).not.toThrow()
+    expect(loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'pi' })).toEqual(loadServerConfig(base))
+    expect(() => loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'legacy' })).toThrow(
+      'FORAGE_AGENT_ENGINE=legacy is no longer supported: the legacy agent engine was removed and every run uses the Pi engine. Unset FORAGE_AGENT_ENGINE.',
+    )
+    // The removed engine is reported before anything else, so a stale deployment sees why it stopped.
+    expect(() => loadServerConfig({ FORAGE_AGENT_ENGINE: 'legacy' })).toThrow(/legacy agent engine was removed/)
+    expect(() => loadServerConfig({ ...base, FORAGE_AGENT_ENGINE: 'openai' })).toThrow(/Unset FORAGE_AGENT_ENGINE/)
+    expect(publicConfigForLogging(loadServerConfig(base))).not.toContain('agentEngine')
   })
 
   it('bounds call transcripts at 2 MB per call and 90 days by default', () => {

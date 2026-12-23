@@ -1,8 +1,10 @@
 import { z } from 'zod'
-import { eventEnvelopeSchema } from '../../domain/src'
+import { eventEnvelopeSchema } from '@forage/domain'
 
 export * from './agent'
 export * from './siteDomain'
+export * from './errors'
+import { SERVER_ERROR_CODES } from './errors'
 
 const boundedId = z.string().trim().min(1).max(128)
 const revision = z.number().int().nonnegative()
@@ -102,27 +104,7 @@ export const pushEventsResponseSchema = z.discriminatedUnion('status', [
   }).strict(),
 ])
 
-export const protocolErrorCodeSchema = z.enum([
-  'authentication_required',
-  'authorization_denied',
-  'upgrade_required',
-  'conflict',
-  'invalid_request',
-  'request_too_large',
-  'dependency_unavailable',
-  'idempotency_conflict',
-  'outline_not_synchronized',
-  'source_missing',
-  'source_trashed',
-  'target_missing',
-  'target_trashed',
-  'configuration_unavailable',
-  'configuration_conflict',
-  'compute_unavailable',
-  'capability_unavailable',
-  'projection_rebuilding',
-  'worker_unavailable',
-])
+export const protocolErrorCodeSchema = z.enum(SERVER_ERROR_CODES)
 
 export const protocolErrorSchema = z.object({
   error: z.object({

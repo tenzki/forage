@@ -11,9 +11,10 @@ import { activeInternalLinkAtSelection } from '../../editor/internalLinks'
 import { OUTLINE_COMMANDS, type OutlineCommandDefinition } from '../../editor/commandDefinitions'
 import { clearSkillContext } from '../../editor/contextPreview'
 import { currentBulletId, setBulletKind, setTodoCompleted } from '../../editor/outlineModel'
+import { setSlashCommandSkillLabels } from '../../editor/slashCommands'
 import { useSettingsStore } from '../../store/settingsStore'
 import type { ActivityReporter } from '../../agent/activity'
-import { OUTLINE_RUN_SKILL_EVENT, type SkillRunConversation, type SkillRunRequest, type SkillRunSteering } from '../../agent/skillRuns'
+import { SkillRunController } from '../../agent/SkillRunController'
 import { skillExecution } from '../../agent/skillExecution'
 import { skillAllowsEmptyPrompt, skillInvocationPrompt } from '../../agent/skillPreview'
 
@@ -85,18 +86,24 @@ export function SlashMenu({
   interactive = true,
   onError,
   onActivity,
-  onBeforeServerRun,
-  onAfterServerRun,
-  onRegisterExtensionCancellation,
+  runs,
 }: {
   editor: Editor | null
   interactive?: boolean
   onError: (message: string | null) => void
   onActivity?: ActivityReporter
-  onBeforeServerRun?: () => Promise<void>
-  onAfterServerRun?: () => Promise<void>
-  onRegisterExtensionCancellation?: (runId: string, cancel: (() => void) | null) => void
+  /** The application's run controller. A menu rendered on its own runs skills itself. */
+  runs?: SkillRunController
 }) {
+  const latest = useRef({ editor, onError, onActivity })
+  latest.current = { editor, onError, onActivity }
+  const [ownRuns] = useState(() => new SkillRunController({
+    execute: (request, observers) => skillExecution.execute(request, observers),
+    activeEditor: () => latest.current.editor,
+    onError: (message) => latest.current.onError(message),
+    onActivity: (event) => latest.current.onActivity?.(event),
+  }))
+  const skillRuns = runs ?? ownRuns
   const skills = useSettingsStore((state) => state.skills)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [active, setActive] = useState(0)
@@ -114,6 +121,9 @@ export function SlashMenu({
   const matches = menu
     ? choices.filter((command) => command.label.startsWith(menu.query))
     : []
+
+  // Command styling follows the configured skills, including ones the user created.
+  useEffect(() => { setSlashCommandSkillLabels(skills.map((skill) => skill.label), editor) }, [skills, editor])
 
   useEffect(() => { if (!interactive) setMenu(null) }, [interactive])
 
@@ -279,58 +289,29 @@ export function SlashMenu({
       onError('Could not find the skill invocation bullet.')
       return
     }
-    runSkill(skill, prompt, invocationNodeId)
+    skillRuns.start({ editor, skillId: skill.id, prompt, invocationNodeId })
   }
 
-  /**
-   * Run `skill` for the bullet `invocationNodeId`. `steering` marks a follow-up
-   * iteration: the call keeps its original label and records the user's note.
-   * `conversation` continues a call's agent conversation, on this device or on
-   * the server; without it, a run starts a new call of its own.
-   */
-  function runSkill(
-    skill: SkillDefinition,
-    prompt: string,
-    invocationNodeId: string,
-    steering?: SkillRunSteering,
-    conversation?: SkillRunConversation,
-  ): void {
-    if (!editor) return
-    // The invocation keeps its slash prefix until result placement. Streaming and
-    // selection transactions must not reopen its menu or context preview.
-    const slashState = readSlashState(editor)
-    if (slashState && currentListItemId(editor) === invocationNodeId) {
-      dismissedInvocationRef.current = { nodeId: invocationNodeId, query: slashState.query, prompt: slashState.prompt }
-      completedCommandRef.current = null
-      setCompletedCommand(null)
-      setMenu(null)
-    }
-    const handle = skillExecution.execute({ editor, skillId: skill.id, prompt, invocationNodeId, steering, conversation }, {
-      onError, onActivity, onContextError: setContextError, onBeforeServerRun, onAfterServerRun,
-    })
-    onRegisterExtensionCancellation?.(handle.runId, handle.cancel)
-    void handle.completion.finally(() => onRegisterExtensionCancellation?.(handle.runId, null))
-  }
-
-  const runSkillRef = useRef(runSkill)
-  runSkillRef.current = runSkill
-
-  // Runs requested elsewhere: the reader's Summarize and activity steering.
+  // A run on the bullet under the caret keeps its slash prefix until result
+  // placement. Streaming and selection transactions must not reopen its menu or
+  // context preview, wherever the run was requested.
   useEffect(() => {
     if (!editor) return
-    const onRunRequest = (event: Event) => {
-      const request = (event as CustomEvent<SkillRunRequest>).detail
-      if (!request) return
-      const skill = useSettingsStore.getState().skills.find((candidate) => candidate.label === request.skillLabel)
-      if (!skill) {
-        onError(`/${request.skillLabel} no longer exists.`)
+    return skillRuns.subscribe((event) => {
+      if (event.type === 'context-error') {
+        setContextError(event.message)
         return
       }
-      runSkillRef.current(skill, request.prompt, request.invocationNodeId, request.steering, request.conversation)
-    }
-    window.addEventListener(OUTLINE_RUN_SKILL_EVENT, onRunRequest)
-    return () => window.removeEventListener(OUTLINE_RUN_SKILL_EVENT, onRunRequest)
-  }, [editor, onError])
+      if (event.type !== 'starting') return
+      const slashState = readSlashState(editor)
+      if (slashState && currentListItemId(editor) === event.request.invocationNodeId) {
+        dismissedInvocationRef.current = { nodeId: event.request.invocationNodeId, query: slashState.query, prompt: slashState.prompt }
+        completedCommandRef.current = null
+        setCompletedCommand(null)
+        setMenu(null)
+      }
+    })
+  }, [editor, skillRuns])
 
   if (!interactive || !menu || matches.length === 0) return null
 

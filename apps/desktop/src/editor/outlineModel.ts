@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/core'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { TextSelection } from '@tiptap/pm/state'
+import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { TextSelection, type Transaction } from '@tiptap/pm/state'
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 import { newNodeId, type BulletKind, type JsonValue, type TrashEntry } from '../types/tree'
 import { findSystemNode, isCanonicalDailyDate, type SystemRole } from '@forage/document'
 import {
@@ -10,6 +11,7 @@ import {
   validateSystemNodeAction,
 } from './systemNodeGuards'
 import { DOMAIN_MUTATION_META, type EditorDomainMutation } from './eventCapture'
+import { excludeFromHistory } from './transactionMeta'
 
 export interface BulletEntry {
   id: string
@@ -153,23 +155,40 @@ function isBlankItem(node: PmJson): boolean {
   return node.content?.length === 1 && paragraph?.type === 'paragraph' && !paragraph.content?.length
 }
 
+interface StructuralDispatchOptions {
+  allowedSystemNodeTrashId?: string
+  domainMutation?: EditorDomainMutation
+}
+
+/** Whole-document replacement: the reference path. Targeted edits build their own transaction. */
 function dispatchDocument(
   editor: Editor,
   json: PmJson,
   selectedId?: string,
   history = true,
-  options: {
-    allowedSystemNodeTrashId?: string
-    domainMutation?: EditorDomainMutation
-  } = {},
+  options: StructuralDispatchOptions = {},
+): void {
+  const next = editor.schema.nodeFromJSON(json)
+  const transaction = editor.state.tr.replaceWith(0, editor.state.doc.content.size, next.content)
+  dispatchStructural(editor, transaction, selectedId, history, options)
+}
+
+/**
+ * Finish and dispatch the one transaction of a structural edit: metadata, then
+ * the caret in `selectedId` at the offset it had before the edit.
+ */
+function dispatchStructural(
+  editor: Editor,
+  transaction: Transaction,
+  selectedId?: string,
+  history = true,
+  options: StructuralDispatchOptions = {},
 ): void {
   const selectedOffset = selectedId && currentBulletId(editor) === selectedId
     && editor.state.selection.$from.parent.type === editor.state.schema.nodes.paragraph
     ? editor.state.selection.$from.parentOffset
     : 0
-  const next = editor.schema.nodeFromJSON(json)
-  const transaction = editor.state.tr.replaceWith(0, editor.state.doc.content.size, next.content)
-  if (!history) transaction.setMeta('addToHistory', false)
+  if (!history) excludeFromHistory(transaction)
   if (options.allowedSystemNodeTrashId) {
     transaction.setMeta(SYSTEM_NODE_TRASH_META, options.allowedSystemNodeTrashId)
   }
@@ -223,8 +242,7 @@ function jsonSelectionRoots(editor: Editor, doc: PmJson): JsonSelectionRoot[] | 
   return located as JsonSelectionRoot[]
 }
 
-/** Indent all selection roots below the preceding sibling in one transaction. */
-export function indentSelectedBullets(editor: Editor): boolean {
+function referenceIndentSelectedBullets(editor: Editor): boolean {
   const doc = cloneDocument(editor)
   const roots = jsonSelectionRoots(editor, doc)
   if (!roots) return false
@@ -260,8 +278,7 @@ export function indentSelectedBullets(editor: Editor): boolean {
   return true
 }
 
-/** Logically outdent selection roots without adopting their following siblings. */
-export function outdentSelectedBullets(editor: Editor): boolean {
+function referenceOutdentSelectedBullets(editor: Editor): boolean {
   const doc = cloneDocument(editor)
   const roots = jsonSelectionRoots(editor, doc)
   if (!roots || roots.some(({ entry }) => entry.ancestorIds.length === 0)) return false
@@ -313,8 +330,7 @@ function placeItem(doc: PmJson, item: PmJson, targetId: string | null, placement
   return true
 }
 
-/** Move a complete branch anywhere in one history transaction. */
-export function moveBulletTo(
+function referenceMoveBulletTo(
   editor: Editor,
   sourceId: string,
   targetId: string | null,
@@ -470,7 +486,7 @@ function refreshIds(node: PmJson): void {
   for (const child of node.content ?? []) refreshIds(child)
 }
 
-export function duplicateBullet(editor: Editor, nodeId: string): boolean {
+function referenceDuplicateBullet(editor: Editor, nodeId: string): boolean {
   if (!validateSystemNodeAction(editor.state.doc, 'duplicate', nodeId).allowed) return false
   const doc = cloneDocument(editor)
   const source = findJsonItem(doc, nodeId)
@@ -490,8 +506,7 @@ function blankItem(): PmJson {
   }
 }
 
-/** Remove a branch without adding the operation to history; Trash is its recovery path. */
-export function trashBullet(editor: Editor, nodeId: string): TrashEntry | null {
+function referenceTrashBullet(editor: Editor, nodeId: string): TrashEntry | null {
   if (!validateSystemNodeAction(editor.state.doc, 'trash', nodeId).allowed) return null
   const entry = findBullet(editor.state.doc, nodeId)
   const doc = cloneDocument(editor)
@@ -516,7 +531,7 @@ export function trashBullet(editor: Editor, nodeId: string): TrashEntry | null {
   return trash
 }
 
-export function restoreBullet(editor: Editor, trash: TrashEntry): boolean {
+function referenceRestoreBullet(editor: Editor, trash: TrashEntry): boolean {
   const doc = cloneDocument(editor)
   const node = structuredClone(asPmJson(trash.node))
   const nodeId = String(node.attrs?.nodeId ?? '')
@@ -549,6 +564,492 @@ export function restoreBullet(editor: Editor, trash: TrashEntry): boolean {
   return true
 }
 
+/**
+ * The original whole-document implementations of the structural operations.
+ * They rebuild the outline as JSON and replace the entire document range, so
+ * their steps carry the whole outline. They remain as the oracle for the
+ * structural transform tests and as the fallback for a targeted transform that
+ * cannot be built. Do not call them from application code.
+ */
+export const wholeDocumentReferenceEdits = {
+  indentSelectedBullets: referenceIndentSelectedBullets,
+  outdentSelectedBullets: referenceOutdentSelectedBullets,
+  moveBulletTo: referenceMoveBulletTo,
+  duplicateBullet: referenceDuplicateBullet,
+  trashBullet: referenceTrashBullet,
+  restoreBullet: referenceRestoreBullet,
+} as const
+
+export type StructuralOperation = 'indent' | 'outdent' | 'move' | 'duplicate' | 'trash' | 'restore'
+
+let structuralFallbackListener: ((operation: StructuralOperation, error: unknown) => void) | null = null
+
+/** Test hook: observe a targeted transform falling back to whole-document replacement. */
+export function onStructuralEditFallback(
+  listener: ((operation: StructuralOperation, error: unknown) => void) | null,
+): void {
+  structuralFallbackListener = listener
+}
+
+// ---------------------------------------------------------------------------
+// Targeted structural transforms
+//
+// Each operation builds one transaction whose steps cover only the nodes it
+// moves, so a stored event stays proportional to the edit and rebases over a
+// concurrent change elsewhere in the outline. The resulting document is the
+// one the whole-document reference produces; structuralTransforms.test.ts
+// holds the two together.
+// ---------------------------------------------------------------------------
+
+interface StructuralPlan<Result> {
+  transaction: Transaction
+  result: Result
+  selectedId?: string
+  history?: boolean
+  options?: StructuralDispatchOptions
+}
+
+/**
+ * Build a targeted transaction and dispatch it. A builder returns null to
+ * reject the edit. A builder that throws could not express the edit as
+ * targeted steps; nothing was dispatched, so the whole-document reference
+ * performs it instead.
+ */
+function runStructuralEdit<Result>(
+  editor: Editor,
+  operation: StructuralOperation,
+  rejected: Result,
+  build: () => StructuralPlan<Result> | null,
+  reference: () => Result,
+): Result {
+  let plan: StructuralPlan<Result> | null
+  try {
+    plan = build()
+  } catch (error) {
+    structuralFallbackListener?.(operation, error)
+    return reference()
+  }
+  if (!plan) return rejected
+  dispatchStructural(editor, plan.transaction, plan.selectedId, plan.history ?? true, plan.options)
+  return plan.result
+}
+
+function insertionStep(pos: number, content: ProseMirrorNode | readonly ProseMirrorNode[]): ReplaceStep {
+  return new ReplaceStep(pos, pos, new Slice(Fragment.from(content), 0, 0))
+}
+
+function removalStep(from: number, to: number): ReplaceStep {
+  return new ReplaceStep(from, to, Slice.empty)
+}
+
+interface LocatedList {
+  pos: number
+  node: ProseMirrorNode
+}
+
+/** The first top-level bullet list, where root bullets live. */
+function rootListOf(doc: ProseMirrorNode): LocatedList | null {
+  let found: LocatedList | null = null
+  doc.forEach((node, offset) => {
+    if (!found && node.type.name === 'bulletList') found = { pos: offset, node }
+  })
+  return found
+}
+
+/** A bullet's child list, positioned relative to the start of the bullet's content. */
+function nestedListOf(item: ProseMirrorNode): { offset: number; node: ProseMirrorNode } | null {
+  let found: { offset: number; node: ProseMirrorNode } | null = null
+  item.forEach((node, offset) => {
+    if (!found && node.type.name === 'bulletList') found = { offset, node }
+  })
+  return found
+}
+
+function listOfEntry(doc: ProseMirrorNode, entry: BulletEntry): ProseMirrorNode {
+  const list = doc.nodeAt(entry.parentListPos)
+  if (!list || list.type.name !== 'bulletList') throw new Error('Bullet is not inside a bullet list')
+  return list
+}
+
+function isBlankNode(node: ProseMirrorNode): boolean {
+  return node.type.name === 'listItem'
+    && node.childCount === 1
+    && node.firstChild?.type.name === 'paragraph'
+    && node.firstChild.childCount === 0
+}
+
+/** Position of child `index` in a list, clamped the way `Array.prototype.splice` clamps. */
+function positionOfIndex(listPos: number, list: ProseMirrorNode, index: number): number {
+  const clamped = Math.max(0, Math.min(index, list.childCount))
+  const count = Number.isNaN(clamped) ? 0 : Math.trunc(clamped)
+  let pos = listPos + 1
+  for (let child = 0; child < count; child += 1) pos += list.child(child).nodeSize
+  return pos
+}
+
+/** Append `content` as the last children of the bullet at `itemPos`, creating its child list if needed. */
+function appendChildren(
+  transaction: Transaction,
+  itemPos: number,
+  item: ProseMirrorNode,
+  content: ProseMirrorNode | readonly ProseMirrorNode[],
+): void {
+  const nested = nestedListOf(item)
+  if (nested) {
+    transaction.step(insertionStep(itemPos + 1 + nested.offset + nested.node.nodeSize - 1, content))
+  } else {
+    const list = item.type.schema.nodes.bulletList.create(null, Fragment.from(content))
+    transaction.step(insertionStep(itemPos + item.nodeSize - 1, list))
+  }
+}
+
+function expand(transaction: Transaction, itemPos: number, item: ProseMirrorNode): void {
+  if (item.attrs.collapsed === false) return
+  transaction.setNodeMarkup(itemPos, undefined, { ...item.attrs, collapsed: false })
+}
+
+function movableSelectionRoots(editor: Editor): BulletEntry[] | null {
+  const roots = selectedBulletRoots(editor)
+  if (!roots.length || roots.some((entry) => (
+    !validateSystemNodeAction(editor.state.doc, 'move', entry.id).allowed
+  ))) return null
+  return roots
+}
+
+function buildIndent(editor: Editor): StructuralPlan<boolean> | null {
+  const { doc, schema } = editor.state
+  const { listItem, bulletList } = schema.nodes
+  const roots = movableSelectionRoots(editor)
+  if (!roots) return null
+
+  // Runs of adjacent siblings sink together below the sibling before the run.
+  const groups: BulletEntry[][] = []
+  for (const root of roots) {
+    const group = groups[groups.length - 1]
+    const previous = group?.[group.length - 1]
+    if (
+      previous
+      && previous.parentListPos === root.parentListPos
+      && previous.siblingIndex + 1 === root.siblingIndex
+    ) group.push(root)
+    else groups.push([root])
+  }
+  if (groups.some(([first]) => first.siblingIndex === 0)) return null
+  const targets = groups.map(([first]) => listOfEntry(doc, first).child(first.siblingIndex - 1))
+  if (targets.some((target) => target.type !== listItem)) return null
+
+  const transaction = editor.state.tr
+  // Last run first: a run only touches positions from the end of its target
+  // onward, so the positions of earlier runs stay valid.
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index]
+    const target = targets[index]
+    const last = group[group.length - 1]
+    const start = group[0].pos
+    const end = last.pos + last.node.nodeSize
+    const nested = nestedListOf(target)
+    if (nested && target.lastChild !== nested.node) throw new Error('Child list is not the last child')
+    // The run itself is the gap of the step and is never serialized: only the
+    // closing tokens of the target (and of its child list) move behind it.
+    const wrapper = Fragment.from(listItem.create(null, bulletList.create()))
+    transaction.step(nested
+      ? new ReplaceAroundStep(start - 2, end, start, end, new Slice(wrapper, 2, 0), 0, true)
+      : new ReplaceAroundStep(start - 1, end, start, end, new Slice(wrapper, 1, 0), 1, true))
+    expand(transaction, start - target.nodeSize, target)
+  }
+  return { transaction, result: true, selectedId: roots[0].id }
+}
+
+function buildOutdent(editor: Editor): StructuralPlan<boolean> | null {
+  const { listItem, bulletList } = editor.state.schema.nodes
+  const roots = movableSelectionRoots(editor)
+  if (!roots || roots.some((entry) => entry.ancestorIds.length === 0)) return null
+
+  const groups = new Map<string, string[]>()
+  for (const root of roots) {
+    const parentId = root.ancestorIds[root.ancestorIds.length - 1]
+    if (!parentId) return null
+    const group = groups.get(parentId) ?? []
+    group.push(root.id)
+    groups.set(parentId, group)
+  }
+
+  const transaction = editor.state.tr
+  for (const [parentId, memberIds] of [...groups].reverse()) {
+    // Earlier groups moved nodes, so every group is located in the current document.
+    const doc = transaction.doc
+    const parent = findBullet(doc, parentId)
+    if (!parent) return null
+    const members = memberIds.map((id) => {
+      const member = findBullet(doc, id)
+      if (!member) throw new Error('Selected bullet disappeared during outdent')
+      return member
+    })
+    const listPos = members[0].parentListPos
+    if (members.some((member) => member.parentListPos !== listPos)) return null
+    const list = listOfEntry(doc, members[0])
+    const parentEnd = parent.pos + parent.node.nodeSize
+    if (listPos + list.nodeSize !== parentEnd - 1) throw new Error('Selected bullets are not children of their parent')
+
+    const selected = new Set(members.map((member) => member.siblingIndex))
+    let suffixStart = list.childCount
+    while (suffixStart > 0 && selected.has(suffixStart - 1)) suffixStart -= 1
+    const listEnd = parentEnd - 2
+    let insertAt = parentEnd
+
+    // Selected bullets at the end of the list lift out as the gap of one step.
+    if (suffixStart < list.childCount) {
+      const first = members.find((member) => member.siblingIndex === suffixStart)
+      if (!first) throw new Error('Selected suffix is not located')
+      const start = first.pos
+      if (suffixStart === 0) {
+        // The whole list leaves: its opening token is dropped and the parent closes before it.
+        transaction.step(new ReplaceAroundStep(
+          start - 1, parentEnd, start, listEnd,
+          new Slice(Fragment.from(listItem.create()), 1, 0), 1, true,
+        ))
+        insertAt = start
+      } else {
+        // The list and the parent close before the lifted bullets instead of after them.
+        transaction.step(new ReplaceAroundStep(
+          start, parentEnd, start, listEnd,
+          new Slice(Fragment.from(listItem.create(null, bulletList.create())), 2, 0), 2, true,
+        ))
+        insertAt = start + 2
+      }
+    }
+
+    // Selected bullets with an unselected sibling after them must jump over
+    // it: remove them, then insert them right after the parent.
+    const rest = members.filter((member) => member.siblingIndex < suffixStart)
+    if (rest.length) {
+      let removed = 0
+      let last = rest.length - 1
+      while (last >= 0) {
+        let first = last
+        while (first > 0 && rest[first - 1].siblingIndex + 1 === rest[first].siblingIndex) first -= 1
+        const from = rest[first].pos
+        const to = rest[last].pos + rest[last].node.nodeSize
+        transaction.step(removalStep(from, to))
+        removed += to - from
+        last = first - 1
+      }
+      transaction.step(insertionStep(insertAt - removed, rest.map((member) => member.node)))
+    }
+  }
+  return { transaction, result: true, selectedId: roots[0].id }
+}
+
+function buildMove(
+  editor: Editor,
+  sourceId: string,
+  targetId: string | null,
+  placement: MovePlacement,
+): StructuralPlan<boolean> | null {
+  if (sourceId === targetId) return null
+  const { doc } = editor.state
+  if (!validateSystemNodeAction(doc, 'move', sourceId, targetId).allowed) return null
+  const source = findBullet(doc, sourceId)
+  if (!source) return null
+  const target = targetId ? findBullet(doc, targetId) : null
+  if (targetId && (!target || target.ancestorIds.includes(sourceId))) return null
+  const root = rootListOf(doc)
+  if (!targetId && !root) return null
+
+  const transaction = editor.state.tr
+  const plan: StructuralPlan<boolean> = { transaction, result: true, selectedId: sourceId }
+  const list = listOfEntry(doc, source)
+  const onlyChild = list.childCount === 1
+  // The only root bullet moved to the end of the root list stays where it is.
+  if (!targetId && onlyChild && root?.pos === source.parentListPos) return plan
+
+  // A list never stays empty: an only child takes its list with it.
+  const from = onlyChild ? source.parentListPos : source.pos
+  const to = onlyChild ? source.parentListPos + list.nodeSize : source.pos + source.node.nodeSize
+  transaction.step(removalStep(from, to))
+
+  if (!target) {
+    // The root list starts before anything removed, so its position is unchanged.
+    const rootNow = root ? transaction.doc.nodeAt(root.pos) : null
+    if (!root || rootNow?.type.name !== 'bulletList') throw new Error('Root list moved during the edit')
+    transaction.step(insertionStep(root.pos + rootNow.nodeSize - 1, source.node))
+    return plan
+  }
+
+  // The target is outside the removed range: before it, or shifted by its size.
+  const targetPos = target.pos <= from ? target.pos : target.pos - (to - from)
+  const targetNow = transaction.doc.nodeAt(targetPos)
+  if (targetNow?.type.name !== 'listItem' || targetNow.attrs.nodeId !== targetId) {
+    throw new Error('Move target is not at its mapped position')
+  }
+  if (placement === 'inside') {
+    appendChildren(transaction, targetPos, targetNow, source.node)
+    expand(transaction, targetPos, targetNow)
+  } else {
+    transaction.step(insertionStep(
+      placement === 'after' ? targetPos + targetNow.nodeSize : targetPos,
+      source.node,
+    ))
+  }
+  return plan
+}
+
+/** Copy a branch, giving every bullet in it a new id in document order. */
+function copyWithFreshIds(node: ProseMirrorNode): ProseMirrorNode {
+  if (node.isLeaf) return node
+  const attrs = node.type.name === 'listItem' ? { ...node.attrs, nodeId: newNodeId() } : node.attrs
+  const children: ProseMirrorNode[] = []
+  node.forEach((child) => { children.push(copyWithFreshIds(child)) })
+  return node.type.create(attrs, Fragment.fromArray(children), node.marks)
+}
+
+function buildDuplicate(editor: Editor, nodeId: string): StructuralPlan<boolean> | null {
+  const { doc } = editor.state
+  if (!validateSystemNodeAction(doc, 'duplicate', nodeId).allowed) return null
+  const source = findBullet(doc, nodeId)
+  if (!source) return null
+  // The copy carries its new ids into the same transaction, so the identity
+  // plugin finds every id present and unique at the commit boundary.
+  const copy = copyWithFreshIds(source.node)
+  const transaction = editor.state.tr
+  transaction.step(insertionStep(source.pos + source.node.nodeSize, copy))
+  return { transaction, result: true, selectedId: String(copy.attrs.nodeId ?? '') }
+}
+
+function buildTrash(editor: Editor, nodeId: string): StructuralPlan<TrashEntry | null> | null {
+  const { doc, schema } = editor.state
+  if (!validateSystemNodeAction(doc, 'trash', nodeId).allowed) return null
+  const entry = findBullet(doc, nodeId)
+  const root = rootListOf(doc)
+  if (!entry || !root) return null
+
+  const transaction = editor.state.tr
+  const list = listOfEntry(doc, entry)
+  const itemEnd = entry.pos + entry.node.nodeSize
+  if (list.childCount > 1) {
+    transaction.step(removalStep(entry.pos, itemEnd))
+  } else if (root.pos === entry.parentListPos) {
+    // The outline always keeps one editable bullet.
+    const blank = schema.nodeFromJSON(blankItem())
+    transaction.step(new ReplaceStep(entry.pos, itemEnd, new Slice(Fragment.from(blank), 0, 0)))
+  } else {
+    transaction.step(removalStep(entry.parentListPos, entry.parentListPos + list.nodeSize))
+  }
+
+  const trash: TrashEntry = {
+    id: newNodeId(),
+    deletedAt: new Date().toISOString(),
+    originalParentId: entry.ancestorIds[entry.ancestorIds.length - 1] ?? null,
+    originalIndex: entry.siblingIndex,
+    node: entry.node.toJSON() as JsonValue,
+  }
+  return {
+    transaction,
+    result: trash,
+    history: false,
+    options: {
+      allowedSystemNodeTrashId: nodeId,
+      domainMutation: { type: 'trash.entry_added', entry: trash },
+    },
+  }
+}
+
+function buildRestore(editor: Editor, trash: TrashEntry): StructuralPlan<boolean> | null {
+  const { doc, schema } = editor.state
+  const json = asPmJson(trash.node)
+  const nodeId = String(json.attrs?.nodeId ?? '')
+  if (!nodeId || findBullet(doc, nodeId)) return null
+  let dailyNotesParentId: string | null = null
+  if (json.attrs?.systemRole === 'daily-note') {
+    const dailyDate = json.attrs.dailyDate
+    if (!isCanonicalDailyDate(dailyDate)) return null
+    if (collectBullets(doc).some((entry) => (
+      entry.systemRole === 'daily-note' && entry.dailyDate === dailyDate
+    ))) return null
+    dailyNotesParentId = findSystemNode(doc, 'daily-notes')?.id ?? null
+    if (!dailyNotesParentId) return null
+  }
+  const parentId = dailyNotesParentId ?? trash.originalParentId
+  const parent = parentId ? findBullet(doc, parentId) : null
+  if (dailyNotesParentId && !parent) return null
+  const root = rootListOf(doc)
+  if (!parent && !root) return null
+
+  const node = schema.nodeFromJSON(json)
+  const transaction = editor.state.tr
+  if (parent) {
+    const nested = nestedListOf(parent.node)
+    if (nested) {
+      const listPos = parent.pos + 1 + nested.offset
+      transaction.step(insertionStep(positionOfIndex(listPos, nested.node, trash.originalIndex), node))
+    } else {
+      appendChildren(transaction, parent.pos, parent.node, node)
+    }
+  } else if (root) {
+    const only = root.node.childCount === 1 ? root.node.firstChild : null
+    if (only && isBlankNode(only)) {
+      // The placeholder of an emptied outline gives way to the restored bullet.
+      transaction.step(new ReplaceStep(
+        root.pos + 1, root.pos + 1 + only.nodeSize, new Slice(Fragment.from(node), 0, 0),
+      ))
+    } else {
+      transaction.step(insertionStep(positionOfIndex(root.pos, root.node, trash.originalIndex), node))
+    }
+  }
+  return {
+    transaction,
+    result: true,
+    selectedId: nodeId,
+    history: false,
+    options: { domainMutation: { type: 'trash.entry_restored', entryId: trash.id } },
+  }
+}
+
+/** Indent all selection roots below the preceding sibling in one transaction. */
+export function indentSelectedBullets(editor: Editor): boolean {
+  return runStructuralEdit(editor, 'indent', false,
+    () => buildIndent(editor),
+    () => referenceIndentSelectedBullets(editor))
+}
+
+/** Logically outdent selection roots without adopting their following siblings. */
+export function outdentSelectedBullets(editor: Editor): boolean {
+  return runStructuralEdit(editor, 'outdent', false,
+    () => buildOutdent(editor),
+    () => referenceOutdentSelectedBullets(editor))
+}
+
+/** Move a complete branch anywhere in one history transaction. */
+export function moveBulletTo(
+  editor: Editor,
+  sourceId: string,
+  targetId: string | null,
+  placement: MovePlacement = 'inside',
+): boolean {
+  return runStructuralEdit(editor, 'move', false,
+    () => buildMove(editor, sourceId, targetId, placement),
+    () => referenceMoveBulletTo(editor, sourceId, targetId, placement))
+}
+
+export function duplicateBullet(editor: Editor, nodeId: string): boolean {
+  return runStructuralEdit(editor, 'duplicate', false,
+    () => buildDuplicate(editor, nodeId),
+    () => referenceDuplicateBullet(editor, nodeId))
+}
+
+/** Remove a branch without adding the operation to history; Trash is its recovery path. */
+export function trashBullet(editor: Editor, nodeId: string): TrashEntry | null {
+  return runStructuralEdit<TrashEntry | null>(editor, 'trash', null,
+    () => buildTrash(editor, nodeId),
+    () => referenceTrashBullet(editor, nodeId))
+}
+
+export function restoreBullet(editor: Editor, trash: TrashEntry): boolean {
+  return runStructuralEdit(editor, 'restore', false,
+    () => buildRestore(editor, trash),
+    () => referenceRestoreBullet(editor, trash))
+}
+
 export function updateBulletText(
   editor: Editor,
   nodeId: string,
@@ -563,7 +1064,7 @@ export function updateBulletText(
   if (options.allowProtectedTitle) {
     transaction.setMeta(SYSTEM_TITLE_UPDATE_META, nodeId)
     transaction.setMeta(SYSTEM_MAINTENANCE_META, true)
-    transaction.setMeta('addToHistory', false)
+    excludeFromHistory(transaction)
   }
   if (text) transaction.replaceWith(from, from + paragraph.content.size, editor.schema.text(text))
   else transaction.delete(from, from + paragraph.content.size)
@@ -588,7 +1089,7 @@ export function focusFirstChildOrCreate(editor: Editor, parentId: string, nextId
   const childId = existing?.id ?? nextId()
   const transaction = editor.state.tr
   transaction.setMeta(SYSTEM_MAINTENANCE_META, true)
-  transaction.setMeta('addToHistory', false)
+  excludeFromHistory(transaction)
   if (parent.node.attrs.collapsed) {
     transaction.setNodeMarkup(parent.pos, undefined, { ...parent.node.attrs, collapsed: false })
   }

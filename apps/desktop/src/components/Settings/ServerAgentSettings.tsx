@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react'
 import type { CredentialMetadata } from '@forage/protocol'
 import { TauriServerAgentTransport } from '../../agent/serverExecutor'
 import { republishLocalAgentConfiguration, usePublishedServerConfiguration } from '../../agent/serverConfigurationSync'
-import type { ServerConnectionInfo } from '../../persistence/eventStore'
-import { invoke } from '@tauri-apps/api/core'
+import { serverConnectionInfo, type ServerConnectionInfo } from '../../native/serverConnection'
 import { InboxLinkRules } from './InboxLinkRules'
 import { Button } from '../ui/Button'
 
@@ -19,7 +18,7 @@ export function ServerAgentSettings({ view = 'recovery' }: { view?: 'recovery' |
   const revision = published?.revision ?? 0
 
   useEffect(() => {
-    void invoke<ServerConnectionInfo | null>('server_connection_info').then(async (value) => {
+    void serverConnectionInfo().then(async (value) => {
       setConnection(value)
       if (!value) return
       try {

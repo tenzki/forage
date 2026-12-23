@@ -7,7 +7,7 @@ describe('asset image rendering', () => {
     root.innerHTML = `<img data-ai-generated-image data-asset-id="${'a'.repeat(64)}" data-asset-state="loading" alt="Generated">`
     const createUrl = vi.fn(() => 'blob:local-asset')
     await resolveAssetImages(root, {
-      read: async () => ({ assetId: 'a'.repeat(64), mediaType: 'image/png', byteSize: 8, bytes: [137, 80, 78, 71, 13, 10, 26, 10] }),
+      read: async () => ({ assetId: 'a'.repeat(64), mediaType: 'image/png', byteSize: 8, bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) }),
     }, createUrl)
 
     const image = root.querySelector('img')!

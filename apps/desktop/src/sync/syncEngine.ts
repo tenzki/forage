@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { hasErrorCode, invoke, NativeCommandError } from '../native/invoke'
 import {
   canonicalJson,
   parseEventEnvelope,
@@ -190,8 +190,8 @@ export class DesktopSyncEngine {
       this.transition({ kind: 'up-to-date', revision })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      if (message.includes('authentication_required')) this.transition({ kind: 'authentication-required' })
-      else if (message.includes('upgrade_required')) this.transition({ kind: 'upgrade-required', message })
+      if (hasErrorCode(error, 'authentication_required')) this.transition({ kind: 'authentication-required' })
+      else if (hasErrorCode(error, 'upgrade_required')) this.transition({ kind: 'upgrade-required', message })
       else this.transition({ kind: 'server-unavailable', message })
     }
   }
@@ -416,7 +416,7 @@ export class DesktopSyncEngine {
 function requireSupportedAgentEvent(event: EventEnvelope): void {
   // Version 2 is an agent result that replaces a call's previous version.
   const supported = event.type === 'agent.result_committed' ? [1, 2] : [1]
-  if (event.origin === 'agent' && !supported.includes(event.eventVersion)) throw new Error('upgrade_required: unsupported agent event version')
+  if (event.origin === 'agent' && !supported.includes(event.eventVersion)) throw new NativeCommandError('upgrade_required', 'upgrade_required: unsupported agent event version')
 }
 
 function isDocumentEvent(event: EventEnvelope): event is Extract<EventEnvelope, {

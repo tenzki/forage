@@ -30,7 +30,7 @@ import {
   User,
   Wrench,
 } from 'lucide-react'
-import type { RunThread } from '@forage/agent-runtime'
+import type { ActivityCall, ActivityNodeInfo, ActivityStatus } from '../../agent/activity'
 import { replacedOutput } from '../../agent/skillRuns'
 import {
   groupSkillCalls,
@@ -44,50 +44,6 @@ import { Button } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import { IconButton } from '../ui/IconButton'
 import { StatusPill, type StatusTone } from '../ui/StatusPill'
-
-export type ActivityKind = 'skill' | 'command' | 'thinking' | 'tool' | 'output' | 'error'
-export type ActivityStatus = 'running' | 'complete' | 'error' | 'cancelled'
-
-export interface ActivityEntry {
-  id: string
-  kind: ActivityKind
-  label: string
-  detail?: string
-  status: ActivityStatus
-  timestamp: number
-  durationMs?: number
-  /** Outline bullet this event produced, if any. */
-  nodeId?: string
-}
-
-export interface ActivityCall {
-  id: string
-  kind?: ActivityKind
-  label: string
-  detail?: string
-  status: ActivityStatus
-  timestamp: number
-  durationMs?: number
-  /** Bullet the skill was invoked from. */
-  nodeId?: string
-  placementPending?: boolean
-  /** The user's steering note that started this iteration, if it was one. */
-  note?: string
-  /** Conversation turn, for calls that keep an agent conversation, local or on the server. */
-  thread?: RunThread
-  /** Inline answer of a conversation reply, streamed while it runs. */
-  answer?: string
-  /** An Inbox automation run, which takes no replies. */
-  automation?: boolean
-  events: ActivityEntry[]
-}
-
-/** What the panel may show about an outline bullet. */
-export interface ActivityNodeInfo {
-  title: string
-  /** Bullets in the node's subtree, itself included. */
-  bulletCount: number
-}
 
 function durationLabel(durationMs?: number): string | null {
   if (durationMs === undefined) return null

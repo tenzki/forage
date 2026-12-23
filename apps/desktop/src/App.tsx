@@ -1,16 +1,19 @@
 import { recoverLocalAgentRuns } from './agent/localRunRecovery'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/react'
-import type { Transaction } from '@tiptap/pm/state'
 import { DocumentCoordinator } from './editor/DocumentCoordinator'
 import { documentEditor } from './editor/documentAccess'
 import { WorkspaceStrip } from './workspace/WorkspaceStrip'
-import { PaneActions } from './workspace/PaneActions'
+import { backgroundErrorHandler } from './lib/errors'
+import { sidebarProjection } from './application/sidebarProjection'
+import { invoke } from './native/invoke'
+import { listen } from './native/events'
+import { PaneActions } from './components/Workspace/PaneActions'
 import { commandForKey, paneInputOwned, dispatchPaneCommand, paneCommands, type PaneCommand } from './workspace/commands'
-import { OutlinePane } from './workspace/OutlinePane'
+import { OutlinePane } from './components/Workspace/OutlinePane'
 import { WorkspaceController } from './workspace/WorkspaceController'
 import { initialWorkspace, outlineTarget } from './workspace/workspaceState'
-import { OUTLINE_INTERNAL_LINK_EVENT, type InternalLinkRequest } from './editor/internalLinks'
+import { outlineEvents } from './editor/outlineEvents'
 import { SlashMenu } from './components/Agent/SlashMenu'
 import { SettingsPanel } from './components/Settings/SettingsPanel'
 import { OutlinerSidebar, type SidebarStorageStatus } from './components/Outliner/OutlinerSidebar'
@@ -19,49 +22,37 @@ import { InternalLinkMenu } from './components/Outliner/InternalLinkMenu'
 import { TrashPanel } from './components/Outliner/TrashPanel'
 import { TasksPanel } from './components/Outliner/TasksPanel'
 import { TagMenu } from './components/Outliner/TagMenu'
-import { ActivitySidebar, type ActivityCall, type ActivityNodeInfo } from './components/Agent/ActivitySidebar'
+import { ActivitySidebar } from './components/Agent/ActivitySidebar'
+import type { ActivityCall, ActivityNodeInfo } from './agent/activity'
 import type { SkillCallGroup } from './agent/skillCalls'
-import { conversationReply, recordReplacedOutput, requestSkillRun, steeredPrompt } from './agent/skillRuns'
+import { conversationReply, recordReplacedOutput, steeredPrompt } from './agent/skillRuns'
+import { SkillRunController } from './agent/SkillRunController'
+import { skillExecution } from './agent/skillExecution'
 import { takeAiOutput } from './agent/insertIntoEditor'
 import { isExtensionSkill } from './agent/definitions'
 import { LinkPeekPane } from './components/Outliner/LinkPeekPane'
 import { pageResourceOwnedBy } from './components/Outliner/pagePeek'
-import { OUTLINE_LINK_PEEK_EVENT, type LinkPeekRequest } from './editor/externalLinks'
 import type { ActivityEvent } from './agent/activity'
 import { applyActivityEvent, callsFromHistory } from './agent/activityCalls'
 import { serverRunManager } from './agent/serverRunManager'
 import { agentRunSignals } from './agent/agentRunSignals'
-import {
-  captureDocumentEvent,
-  DOMAIN_MUTATION_META,
-  type CapturedDocumentEvent,
-} from './editor/eventCapture'
-import {
-  dispatchPersistentRedo,
-  dispatchPersistentUndo,
-  mergeLoadedHistory,
-  recordDocumentChange,
-  type PersistentHistoryState,
-} from './editor/persistentHistory'
+import type { captureDocumentEvent } from './editor/eventCapture'
+import { HistoryRecorder } from './editor/HistoryRecorder'
 import { createDomainEvents } from './persistence/domainEvents'
 import { useSettingsStore } from './store/settingsStore'
 import { useAppearance } from './appearance'
 import type { JsonValue, OutlineShortcut, TrashEntry } from './types/tree'
 import { newNodeId } from './types/tree'
-import {
-  SYSTEM_MAINTENANCE_META,
-  SYSTEM_NODE_REJECTION_EVENT,
-  SYSTEM_NODE_REJECTION_MESSAGE,
-} from './editor/systemNodeGuards'
-import { captureStepBatch, createOutlineSchema, findSystemNode } from '@forage/document'
+import { findSystemNode } from '@forage/document'
 import { currentBulletId, findBullet, focusFirstChildOrCreate, selectBullet } from './editor/outlineModel'
 import { setZoom } from './editor/outlinerUi'
 import { openOrCreateDailyNote } from './editor/dailyNotes'
-import { setEditorMutationLocked } from './editor/extensions'
 import { OutlineSession } from './application/OutlineSession'
+import { applyRemoteProjection } from './application/applyRemoteProjection'
+import { applicationCommandForKey } from './application/commands'
 import { connectServerStream } from './sync/serverStream'
 import { streamLiveness } from './sync/streamLiveness'
-import type { StreamedBatch, SyncState } from './sync/syncEngine'
+import type { SyncState } from './sync/syncEngine'
 import { Button } from './components/ui/Button'
 import { SystemAlertBanner } from './components/ui/SystemAlertBanner'
 import { KeyboardShortcutsPanel } from './components/KeyboardShortcutsPanel'
@@ -78,10 +69,6 @@ type View = 'outliner' | 'settings' | 'trash' | 'tasks'
 const emptyWorkspace = initialWorkspace()
 const emptyWorkspaceSnapshot = () => emptyWorkspace
 const emptyWorkspaceSubscription = () => () => {}
-
-const SAFETY_SYNC_INTERVAL_MS = 5 * 60_000
-
-const UNSTREAMED_SYNC_INTERVAL_MS = 15_000
 
 function sidebarStorageStatus(
   kind: 'local' | 'server',
@@ -105,26 +92,6 @@ function sidebarStorageStatus(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function inlineHistoryKey(transaction: Transaction): string | null {
-  if (transaction.steps.length !== 1) return null
-  const step = transaction.steps[0].toJSON() as {
-    stepType?: string
-    from?: number
-    to?: number
-    slice?: { content?: Array<{ type?: string }> }
-  }
-  if (step.stepType !== 'replace' || step.from === undefined || step.to === undefined) return null
-  if (step.slice?.content?.some((node) => !['text', 'hardBreak'].includes(node.type ?? ''))) return null
-  const from = transaction.before.resolve(step.from)
-  const to = transaction.before.resolve(step.to)
-  if (from.parent !== to.parent || !['paragraph', 'bulletNote'].includes(from.parent.type.name)) return null
-  for (let depth = from.depth; depth >= 0; depth -= 1) {
-    const node = from.node(depth)
-    if (node.type.name === 'listItem') return `${String(node.attrs.nodeId)}:${from.parent.type.name}`
-  }
-  return null
 }
 
 export default function App() {
@@ -154,15 +121,11 @@ export default function App() {
   const agentErrorPresence = useMotionPresence(Boolean(agentError), 250)
   const [activityCalls, setActivityCalls] = useState<ActivityCall[]>([])
   const [activitySidebarCollapsed, setActivitySidebarCollapsed] = useState(false)
-  const extensionRunCancellations = useRef(new Map<string, () => void>())
   const loadSettings = useSettingsStore((state) => state.load)
   const refreshExtensions = useExtensionStore((state) => state.refresh)
   const [session] = useState(() => new OutlineSession())
   const sessionStatus = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const persistentHistory = useRef<PersistentHistoryState>({ undo: [], redo: [] })
-  const activeChangeGroup = useRef<{ id: string; at: number; key: string } | null>(null)
-  const syncInProgress = useRef(false)
-  const synchronizeNow = useRef<(streamed?: StreamedBatch) => Promise<void>>(async () => undefined)
+  const [history] = useState(() => new HistoryRecorder())
   const streamUnsupported = sessionStatus.streamSupported === false
   const initialHashWorkspace = useRef<WorkspaceController | null>(null)
   const handlePaneReady = useCallback(() => { if (workspace) setEditor(workspace.editor()) }, [workspace])
@@ -171,13 +134,29 @@ export default function App() {
   const handleActivity = useCallback((event: ActivityEvent) => {
     setActivityCalls((current) => applyActivityEvent(current, event))
   }, [])
+  const activeEditor = useRef<Editor | null>(null)
+  activeEditor.current = editor
+  const [skillRuns] = useState(() => new SkillRunController({
+    execute: (request, observers) => skillExecution.execute(request, observers),
+    activeEditor: () => activeEditor.current,
+    onError: setAgentError,
+    onActivity: handleActivity,
+    onBeforeServerRun: async () => {
+      const synchronized = await session.synchronize()
+      if (synchronized) return
+      const state = session.getSnapshot().syncState
+      const detail = 'message' in state ? state.message : `Synchronization stopped in state: ${state.kind}`
+      throw new Error(`Could not sync this bullet before starting the agent. ${detail}`)
+    },
+    onAfterServerRun: async () => { await session.notifyRemoteChange() },
+  }))
   const onboarding = useOnboarding(editor, session, handleActivity)
   const settingsLoaded = useSettingsStore((state) => state.isLoaded)
   const settingsLoadError = useSettingsStore((state) => state.error)
   const hadPriorSettings = useSettingsStore((state) => state.hadPriorSettings)
   useEffect(() => {
     if (!loaded || createdOutline === null || !settingsLoaded || settingsLoadError) return
-    void useOnboardingStore.getState().initialize(eligibleForAutomaticSetup({ local: sessionStatus.storageBackend.kind === 'local', createdOutline, hadPriorSettings, settingsError: settingsLoadError }), session.context()?.outlineId).catch(() => undefined)
+    void useOnboardingStore.getState().initialize(eligibleForAutomaticSetup({ local: sessionStatus.storageBackend.kind === 'local', createdOutline, hadPriorSettings, settingsError: settingsLoadError }), session.context()?.outlineId).catch(backgroundErrorHandler('onboarding-initialize'))
   }, [loaded, createdOutline, settingsLoaded, settingsLoadError, hadPriorSettings, sessionStatus.storageBackend.kind, session])
 
   const openActivityNode = useCallback((nodeId: string, contextNodeId?: string) => {
@@ -249,23 +228,29 @@ export default function App() {
       setAgentError('The bullet this call ran on no longer exists.')
       return
     }
+    const skillLabel = group.skillLabel
+    const skill = useSettingsStore.getState().skills.find((candidate) => candidate.label === skillLabel)
+    if (!skill) {
+      setAgentError(`/${skillLabel} no longer exists.`)
+      return
+    }
     // A call with a stored conversation resumes it; the outline changes only when
     // the reply ends with a revision.
     const reply = conversationReply(group, note)
     if (reply) {
-      requestSkillRun(reply)
+      skillRuns.start({ skillId: skill.id, invocationNodeId: reply.invocationNodeId, prompt: reply.prompt, steering: reply.steering, conversation: reply.conversation })
       return
     }
     const iteration = group.iterations.length + 1
     const previous = takeAiOutput(editor, group.nodeId)
     recordReplacedOutput(group.latest.id, previous)
-    requestSkillRun({
+    skillRuns.start({
       invocationNodeId: group.nodeId,
-      skillLabel: group.skillLabel,
+      skillId: skill.id,
       prompt: steeredPrompt(group.prompt || group.skillLabel, note, iteration, previous),
       steering: { note, basePrompt: group.prompt, iteration },
     })
-  }, [editor])
+  }, [editor, skillRuns])
 
   const serverMode = sessionStatus.storageBackend.kind === 'server'
   const clearActivity = useCallback(() => {
@@ -292,22 +277,18 @@ export default function App() {
 
   // Links open in the peek pane beside the outline.
   useEffect(() => {
-    const onPeek = (event: Event) => {
-      const request = (event as CustomEvent<LinkPeekRequest>).detail
-      if (request?.href && workspace) {
+    return outlineEvents.on('linkPeek', (request) => {
+      if (request.href && workspace) {
         workspace.openRight(request.sourcePaneId ?? outlineTarget(workspace.getSnapshot()).id,
           { kind: 'web', href: request.href, sourceNodeId: request.sourceNodeId })
       }
-    }
-    window.addEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
-    return () => window.removeEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
+    })
   }, [workspace])
 
   useEffect(() => {
     if (!workspace) return
-    const openInternal = (event: Event) => {
-      const request = (event as CustomEvent<InternalLinkRequest>).detail
-      if (!request?.targetId) return
+    const stopInternalLinks = outlineEvents.on('internalLink', (request) => {
+      if (!request.targetId) return
       const id = request.sourcePaneId ?? outlineTarget(workspace.getSnapshot()).id
       if (request.openRight) workspace.openRight(id, { kind: 'outline', nodeId: request.targetId })
       else if (workspace.navigate(id, { kind: 'outline', nodeId: request.targetId })) {
@@ -315,7 +296,7 @@ export default function App() {
         const editor = workspace.editor(id)
         if (editor) selectBullet(editor, request.targetId)
       }
-    }
+    })
     const openHash = () => {
       const nodeId = new URLSearchParams(window.location.hash.slice(1)).get('node')
       if (!nodeId || !workspace.editor()) return
@@ -326,10 +307,9 @@ export default function App() {
       initialHashWorkspace.current = workspace
       openHash()
     }
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, openInternal)
     window.addEventListener('hashchange', openHash)
     return () => {
-      window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, openInternal)
+      stopInternalLinks()
       window.removeEventListener('hashchange', openHash)
     }
   }, [workspace, editor])
@@ -340,35 +320,34 @@ export default function App() {
       const opened = await session.open()
       const { state } = opened
       setCreatedOutline(opened.createdLocalOutline ?? false)
-      persistentHistory.current = { undo: [], redo: [] }
-      void opened.history.then((loaded) => {
-        persistentHistory.current = mergeLoadedHistory(loaded, persistentHistory.current)
-      })
+      history.reset()
+      void opened.history.then((loaded) => history.mergeLoaded(loaded))
       const doc = state.doc as JsonValue
       setInitialContent(doc)
       liveDoc.current = doc
-      setTrash(state.trash as unknown as TrashEntry[])
-      setShortcuts(state.shortcuts as unknown as OutlineShortcut[])
+      const sidebar = sidebarProjection(state)
+      setTrash(sidebar.trash)
+      setShortcuts(sidebar.shortcuts)
       setLoaded(true)
     } catch (error) {
       setLoadError(errorMessage(error))
     }
-  }, [session])
+  }, [session, history])
 
   useEffect(() => {
     void readOutline()
     void loadSettings()
     // This is a manifest-only local inventory. It never imports extension code,
     // opens a modal, or performs package/network lifecycle work.
-    void refreshExtensions().catch(() => undefined)
+    void refreshExtensions().catch(backgroundErrorHandler('extension-inventory'))
   }, [loadSettings, readOutline, refreshExtensions])
 
   useEffect(() => {
-    if (!loaded) return
+    if (!loaded || !serverMode) return
     void serverRunManager.restore(handleActivity)
       .then(() => serverRunManager.adoptActive())
-      .catch(() => undefined)
-  }, [handleActivity, loaded])
+      .catch(backgroundErrorHandler('server-run-restore'))
+  }, [handleActivity, loaded, serverMode])
 
   // Persisted runs rehydrate the sidebar so agent activity survives a restart.
   useEffect(() => {
@@ -377,123 +356,39 @@ export default function App() {
     void session.agentRunHistory(200).then((history) => {
       if (disposed || !history.length) return
       setActivityCalls((current) => current.length ? current : callsFromHistory(history))
-      if (canonicalEditor && session.getSnapshot().storageBackend.kind === 'local') void recoverLocalAgentRuns(canonicalEditor, history, {
+      if (canonicalEditor && session.getSnapshot().storageBackend.kind === 'local') return recoverLocalAgentRuns(canonicalEditor, history, {
         onActivity: handleActivity,
-        registerCancellation: (id, cancel) => {
-          if (cancel) extensionRunCancellations.current.set(id, cancel)
-          else extensionRunCancellations.current.delete(id)
-        },
+        registerCancellation: (id, cancel) => skillRuns.adopt(id, cancel),
         acknowledgeEdits: () => session.acknowledgeEdits(),
       })
-    }).catch(() => undefined)
+    }).catch(backgroundErrorHandler('agent-run-recovery'))
     return () => { disposed = true }
-  }, [loaded, session, canonicalEditor, handleActivity])
+  }, [loaded, session, canonicalEditor, handleActivity, skillRuns])
 
   useEffect(() => {
     const editor = canonicalEditor
     if (!editor || !session.context()) return
-    let disposed = false
-    const synchronize = async (streamed?: StreamedBatch): Promise<void> => {
-      if (syncInProgress.current) {
-        await new Promise<void>((resolve) => {
-          const wait = window.setInterval(() => {
-            if (syncInProgress.current) return
-            window.clearInterval(wait)
-            resolve()
-          }, 25)
-        })
-        if (!disposed) await synchronize()
-        return
-      }
-      syncInProgress.current = true
-      const run = async () => {
-        try {
-          if (disposed) return
-          await session.synchronize(({ state: projected, historyInvalidated, appliedEvents }) => {
-            if (disposed) return
-            let application: HTMLElement | null = null
-            try { application = document.getElementById('app') } catch { /* editor was destroyed */ }
-            const wasEditable = editor.isEditable
-            setEditorMutationLocked(editor, true)
-            if (application) application.inert = true
-            try {
-              const nextDoc = projected.doc as JsonValue
-              createOutlineSchema().nodeFromJSON(nextDoc as object).check()
-              const documentChanged = JSON.stringify(editor.getJSON()) !== JSON.stringify(nextDoc)
-              let agentResultHistory: CapturedDocumentEvent | null = null
-              if (documentChanged) {
-                const projectedDoc = editor.schema.nodeFromJSON(nextDoc as object)
-                const transaction = editor.state.tr
-                  .replaceWith(0, editor.state.doc.content.size, projectedDoc.content)
-                  .setMeta('forageRemote', true)
-                  .setMeta('preventUpdate', true)
-                  .setMeta('addToHistory', false)
-                const remoteResult = appliedEvents.length === 1 && appliedEvents[0]?.type === 'agent.result_committed'
-                  ? appliedEvents[0]
-                  : null
-                if (remoteResult) {
-                  agentResultHistory = {
-                    id: remoteResult.id,
-                    outlineId: remoteResult.outlineId,
-                    actorId: remoteResult.actorId,
-                    deviceId: remoteResult.deviceId,
-                    type: 'document.steps_applied', eventVersion: 1, documentVersion: 1, schemaEpoch: 1,
-                    baseRevision: remoteResult.baseRevision,
-                    origin: 'server', occurredAt: remoteResult.occurredAt,
-                    changeGroupId: remoteResult.changeGroupId ?? `run:${remoteResult.payload.runId}`,
-                    payload: captureStepBatch(editor.state.doc, transaction.steps),
-                    before: editor.state.doc.toJSON() as Record<string, unknown>,
-                    after: projectedDoc.toJSON() as Record<string, unknown>,
-                  }
-                }
-                editor.view.dispatch(transaction)
-                if (!editor.state.doc.eq(projectedDoc)) {
-                  throw new Error('The synchronized outline projection could not be applied.')
-                }
-              }
-              liveDoc.current = nextDoc
-              if ((documentChanged && !agentResultHistory) || historyInvalidated) {
-                activeChangeGroup.current = null
-                persistentHistory.current = { undo: [], redo: [] }
-              } else if (agentResultHistory) {
-                activeChangeGroup.current = null
-                recordDocumentChange(persistentHistory.current, agentResultHistory)
-              }
-              setTrash(projected.trash as unknown as TrashEntry[])
-              setShortcuts(projected.shortcuts as unknown as OutlineShortcut[])
-            } finally {
-              setEditorMutationLocked(editor, false)
-              if (!editor.isDestroyed) editor.setEditable(wasEditable)
-              if (application) application.inert = false
-            }
-          }, streamed)
-        } finally {
-          syncInProgress.current = false
-        }
-      }
-      await run()
-    }
-    synchronizeNow.current = synchronize
-    void synchronize()
-    let timer = 0
-    const scheduleSync = () => {
-      const streamed = session.getSnapshot().storageBackend.kind !== 'server'
-        || streamLiveness.get() === 'live'
-      const wait = streamed ? SAFETY_SYNC_INTERVAL_MS : UNSTREAMED_SYNC_INTERVAL_MS
-      timer = window.setTimeout(() => { void synchronize().finally(scheduleSync) }, wait)
-    }
-    scheduleSync()
-    const synchronizeOnWake = () => { void synchronize() }
-    window.addEventListener('focus', synchronizeOnWake)
-    window.addEventListener('online', synchronizeOnWake)
+    const stopProjections = session.onProjection((projection) => {
+      let application: HTMLElement | null = null
+      try { application = document.getElementById('app') } catch { /* editor was destroyed */ }
+      applyRemoteProjection(editor, projection, history, application)
+      liveDoc.current = projection.state.doc as JsonValue
+      const sidebar = sidebarProjection(projection.state)
+      setTrash(sidebar.trash)
+      setShortcuts(sidebar.shortcuts)
+    })
+    const stopSchedule = session.startSyncSchedule({
+      setTimeout: (handler, delay) => window.setTimeout(handler, delay),
+      clearTimeout: (handle) => window.clearTimeout(handle),
+      addEventListener: (type, listener) => window.addEventListener(type, listener),
+      removeEventListener: (type, listener) => window.removeEventListener(type, listener),
+      streamLive: () => streamLiveness.get() === 'live',
+    })
     return () => {
-      disposed = true
-      if (synchronizeNow.current === synchronize) synchronizeNow.current = async () => undefined
-      window.clearTimeout(timer)
-      window.removeEventListener('focus', synchronizeOnWake)
-      window.removeEventListener('online', synchronizeOnWake)
+      stopSchedule()
+      stopProjections()
     }
-  }, [canonicalEditor, session])
+  }, [canonicalEditor, session, history])
 
   useEffect(() => {
     if (sessionStatus.storageBackend.kind !== 'server') return
@@ -508,25 +403,25 @@ export default function App() {
     void connectServerStream(context.baseRevision, {
       onBatch: (batch) => {
         if (disposed) return
-        void synchronizeNow.current({ outlineId: context.outlineId, ...batch })
+        void session.notifyRemoteChange({ outlineId: context.outlineId, ...batch })
       },
-      onResync: () => { if (!disposed) void synchronizeNow.current() },
+      onResync: () => { if (!disposed) void session.notifyRemoteChange() },
       onAgent: (signal) => {
         agentRunSignals.notify(signal.runId)
-        void serverRunManager.adopt(signal.runId).catch(() => undefined)
+        void serverRunManager.adopt(signal.runId).catch(backgroundErrorHandler('server-run-adopt'))
       },
       onConnected: () => {
         if (disposed) return
         streamLiveness.set('live')
         agentRunSignals.notifyAll()
-        void serverRunManager.adoptActive().catch(() => undefined)
-        void synchronizeNow.current()
+        void serverRunManager.adoptActive().catch(backgroundErrorHandler('server-run-adopt'))
+        void session.notifyRemoteChange()
       },
       onDisconnected: () => { if (!disposed) streamLiveness.set('down') },
       onAuthFailed: () => {
         if (disposed) return
         streamLiveness.set('unsupported')
-        void synchronizeNow.current()
+        void session.notifyRemoteChange()
       },
     }).then((stop) => {
       if (disposed) stop()
@@ -540,33 +435,18 @@ export default function App() {
   }, [session, sessionStatus.storageBackend.kind, streamUnsupported])
 
   useEffect(() => {
-    const handleSystemNodeRejection = (event: Event) => {
-      const detail = (event as CustomEvent<{ message?: string }>).detail
-      setViewError(detail?.message ?? SYSTEM_NODE_REJECTION_MESSAGE)
-    }
-    window.addEventListener(SYSTEM_NODE_REJECTION_EVENT, handleSystemNodeRejection)
-    return () => window.removeEventListener(SYSTEM_NODE_REJECTION_EVENT, handleSystemNodeRejection)
-  }, [])
-
-  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (useOnboardingStore.getState().progress?.status === 'in-progress') return
-      const modifier = event.metaKey || event.ctrlKey
-      if (modifier && event.key === ',') {
-        event.preventDefault()
+      const command = applicationCommandForKey(event)
+      if (!command) return
+      event.preventDefault()
+      if (command === 'toggleSettings') {
         setShortcutsOpen(false)
         if (settingsExit.current) settingsExit.current()
         else setView((current) => (current === 'settings' ? 'outliner' : 'settings'))
-      } else if (modifier && (event.key === '?' || (event.shiftKey && event.key === '/'))) {
-        event.preventDefault()
-        setShortcutsOpen((open) => !open)
-      } else if (modifier && !event.shiftKey && !event.altKey && event.code === 'Backslash') {
-        event.preventDefault()
-        setSidebarCollapsed((collapsed) => !collapsed)
-      } else if (modifier && !event.shiftKey && !event.altKey && event.code === 'Slash') {
-        event.preventDefault()
-        setActivitySidebarCollapsed((collapsed) => !collapsed)
-      }
+      } else if (command === 'toggleShortcuts') setShortcutsOpen((open) => !open)
+      else if (command === 'toggleSidebar') setSidebarCollapsed((collapsed) => !collapsed)
+      else setActivitySidebarCollapsed((collapsed) => !collapsed)
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
@@ -575,7 +455,7 @@ export default function App() {
   useEffect(() => {
     if (!('__TAURI_INTERNALS__' in window)) return
     let cancelled = false
-    void import('@tauri-apps/api/core').then(({ invoke }) => {
+    void Promise.resolve().then(() => {
       if (!cancelled) return invoke('workspace_shortcuts_set_active', { active: view === 'outliner' && Boolean(workspace) && !onboarding.active, paneId: workspaceState.activePaneId })
     }).catch(() => undefined)
     return () => { cancelled = true }
@@ -617,20 +497,19 @@ export default function App() {
     if (!('__TAURI_INTERNALS__' in window)) return
     const pane = workspaceState.panes.find(pane => pane.id === workspaceState.activePaneId)
     if (view !== 'outliner' || pane?.current.location.kind === 'outline') {
-      void import('@tauri-apps/api/core').then(({ invoke }) => invoke('workspace_focus', { page: false })).catch(() => undefined)
+      void invoke('workspace_focus', { page: false }).catch(() => undefined)
     }
   }, [workspaceState.activePaneId, view])
 
   // On macOS the webview never sees Command+?; native code forwards it
-  // (src-tauri/src/shortcuts_key.rs).
+  // (src-tauri/src/page/shortcuts.rs).
   useEffect(() => {
     if (!('__TAURI_INTERNALS__' in window)) return
     let disposed = false
     let unlisten: (() => void) | undefined
-    void import('@tauri-apps/api/event')
-      .then(({ listen }) => listen('forage-toggle-keyboard-shortcuts', () => {
-        setShortcutsOpen((open) => !open)
-      }))
+    void listen('forage-toggle-keyboard-shortcuts', () => {
+      setShortcutsOpen((open) => !open)
+    })
       .then((stopListening) => {
         if (disposed) stopListening()
         else unlisten = stopListening
@@ -647,87 +526,36 @@ export default function App() {
     transaction: Parameters<typeof captureDocumentEvent>[0],
     appendedTransactions: Parameters<typeof captureDocumentEvent>[1],
   ) => {
-    if (![transaction, ...appendedTransactions].some(tr => tr.docChanged)) return
     const context = session.context()
     if (!context) return
-    const systemMaintenance = transaction.getMeta(SYSTEM_MAINTENANCE_META) === true
-    const transactionOrigin = String(transaction.getMeta('forageOrigin') ?? 'desktop')
-    const compensation = transaction.getMeta('forageCompensation')
-    const domainMutation = transaction.getMeta(DOMAIN_MUTATION_META)
-    const explicitGroup = transaction.getMeta('forageChangeGroup')
-    const historyExcluded = transaction.getMeta('addToHistory') === false
-    const now = Date.now()
-    const inlineKey = appendedTransactions.some((appended) => appended.docChanged)
-      ? null
-      : inlineHistoryKey(transaction)
-    const historyKey = transactionOrigin === 'agent'
-      ? `agent:${String(explicitGroup ?? 'unscoped')}`
-      : inlineKey ? `desktop:${inlineKey}` : null
-    const prior = activeChangeGroup.current
-    const canReuseGroup = !compensation && historyKey !== null && prior?.key === historyKey
-      && (transactionOrigin === 'agent' || now - prior.at <= 500)
-    const changeGroupId = systemMaintenance
-      ? `system:${crypto.randomUUID()}`
-      : canReuseGroup ? prior.id : crypto.randomUUID()
-    activeChangeGroup.current = compensation || systemMaintenance || domainMutation || historyKey === null
-      ? null
-      : { id: changeGroupId, at: now, key: historyKey }
-    const captured = captureDocumentEvent(transaction, appendedTransactions, {
-      ...context,
-      nextChangeGroupId: () => changeGroupId,
-    })
-    if (!captured) return
-    const historyEligible = !systemMaintenance
-      && !domainMutation
-      && captured.type === 'document.steps_applied'
-      && (!historyExcluded || transactionOrigin === 'agent')
-    if (historyEligible && captured.type === 'document.steps_applied') {
-      recordDocumentChange(persistentHistory.current, captured)
-    } else if (!compensation) {
-      // An untracked document rewrite invalidates positional inverse steps.
-      persistentHistory.current = { undo: [], redo: [] }
-    }
-    void session.persistCaptured(captured)
-  }, [session])
+    const captured = history.record(transaction, appendedTransactions, context)
+    if (captured) void session.persistCaptured(captured)
+  }, [session, history])
 
   const handleUndo = useCallback((currentEditor: Editor): boolean => {
-    activeChangeGroup.current = null
-    return dispatchPersistentUndo(documentEditor(currentEditor), persistentHistory.current) !== null
-  }, [])
+    return history.undo(documentEditor(currentEditor))
+  }, [history])
 
   const handleRedo = useCallback((currentEditor: Editor): boolean => {
-    activeChangeGroup.current = null
-    return dispatchPersistentRedo(documentEditor(currentEditor), persistentHistory.current) !== null
-  }, [])
+    return history.redo(documentEditor(currentEditor))
+  }, [history])
 
   useEffect(() => {
     if (!loaded) return
     const document = new DocumentCoordinator(initialContent, {
       onTransaction: handleEditorTransaction,
       onDocChange: handleDocChange,
-      onPaneSwitch: () => { activeChangeGroup.current = null },
+      onPaneSwitch: () => history.closeGroup(),
       onRecovery: ({ reason, pending }) => setViewError(`${reason} Retained input: ${pending.doc.textContent}`),
     })
     setOutlineDocument(document)
     setWorkspace(new WorkspaceController(document, setViewError))
     return () => { document.destroy() }
-  }, [loaded, initialContent, handleEditorTransaction, handleDocChange])
+  }, [loaded, initialContent, handleEditorTransaction, handleDocChange, history])
 
   const domainContext = useCallback(() => {
     return session.context()
   }, [session])
-
-  const prepareServerAgentRun = useCallback(async () => {
-    const synchronized = await session.synchronize()
-    if (synchronized) return
-    const state = session.getSnapshot().syncState
-    const detail = 'message' in state ? state.message : `Synchronization stopped in state: ${state.kind}`
-    throw new Error(`Could not sync this bullet before starting the agent. ${detail}`)
-  }, [session])
-
-  const applyServerAgentResult = useCallback(async () => {
-    await synchronizeNow.current()
-  }, [])
 
   const handleShortcutsChange = useCallback((next: OutlineShortcut[]) => {
     setShortcuts((current) => {
@@ -760,10 +588,10 @@ export default function App() {
     const doc = opened.state.doc as JsonValue
     setInitialContent(doc)
     liveDoc.current = doc
-    activeChangeGroup.current = null
-    persistentHistory.current = await opened.history
-    setTrash(opened.state.trash as unknown as TrashEntry[])
-    setShortcuts(opened.state.shortcuts as unknown as OutlineShortcut[])
+    history.reset(await opened.history)
+    const sidebar = sidebarProjection(opened.state)
+    setTrash(sidebar.trash)
+    setShortcuts(sidebar.shortcuts)
     setLoadError(null)
     setLoaded(true)
   }
@@ -894,6 +722,7 @@ export default function App() {
               onFocusCapture={event => { if (!(event.target as Element).closest('[data-preserve-pane-focus]')) workspace.activate(pane.id, false) }}>
               {<LinkPeekPane
                 paneId={pane.id} active={workspaceState.activePaneId === pane.id} visible={view === 'outliner' && !onboarding.active}
+                onRunSkill={request => { skillRuns.start(request) }}
                 onOpenRight={href => workspace.openRight(pane.id, { kind: 'web', href, sourceNodeId: pane.current.location.kind === 'web' ? pane.current.location.sourceNodeId : undefined })}
                 paneActions={<PaneActions workspace={workspace} id={pane.id} />}
                 editor={canonicalEditor}
@@ -913,12 +742,7 @@ export default function App() {
               interactive={Boolean(overlayEditor) && !onboarding.active}
               onError={setAgentError}
               onActivity={handleActivity}
-              onBeforeServerRun={prepareServerAgentRun}
-              onAfterServerRun={applyServerAgentResult}
-              onRegisterExtensionCancellation={(runId, cancel) => {
-                if (cancel) extensionRunCancellations.current.set(runId, cancel)
-                else extensionRunCancellations.current.delete(runId)
-              }}
+              runs={skillRuns}
             />
             <TagMenu key={`tag-${workspaceState.lastOutlinePaneId}`} editor={overlayEditor} />
             <InternalLinkMenu key={`link-${workspaceState.lastOutlinePaneId}`} editor={overlayEditor} />
@@ -960,8 +784,8 @@ export default function App() {
           onClear={clearActivity}
           onOpenNode={openActivityNode}
           onPlaceResult={(runId) => void placeRetainedResult(runId)}
-          canCancel={(runId) => extensionRunCancellations.current.has(runId)}
-          onCancel={(runId) => extensionRunCancellations.current.get(runId)?.()}
+          canCancel={(runId) => skillRuns.canCancel(runId)}
+          onCancel={(runId) => { skillRuns.cancel(runId) }}
           describeNode={describeActivityNode}
           canSteer={canSteerCall}
           onSteer={steerCall}

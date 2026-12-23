@@ -5,7 +5,7 @@ import { ProviderConnectionsSettings } from '../components/Settings/ProviderConn
 import { useSettingsStore } from '../store/settingsStore'
 import { statusLabel, useExtensionStore } from '../store/extensionStore'
 import { useMcpStore } from '../store/mcpStore'
-import { mcpConnectionAvailable } from '@forage/agent-runtime'
+import { mcpConnectionAvailable } from '@forage/agent-contracts'
 import { useOnboardingStore, steps } from './progress'
 import { mcpReference, usableCompute, type OnboardingController } from './useOnboarding'
 import { ExtensionSetup } from './ExtensionSetup'

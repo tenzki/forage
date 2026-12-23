@@ -10,14 +10,14 @@ import { useDraftExit } from './useDraftExit'
 import type { SkillDraft } from '../../agent/definitions'
 import { publishLocalAgentConfiguration } from '../../agent/serverConfigurationSync'
 import { useEffect, useMemo, useState } from 'react'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { chooseDirectory } from '../../native/dialog'
+import { openPath, revealItemInDir } from '../../native/opener'
 import type {
   ExtensionCatalogEntry,
   ExtensionManagementResponse,
   ExtensionSettingDeclaration,
   ExtensionSourceRequest,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { nativeLocalCredentialVault } from '../../agent/localCredentials'
 import {
   extensionConfigurationFor,
@@ -353,9 +353,9 @@ export function ExtensionsSettings({ onConfigureTools }: { onConfigureTools: () 
   }
   const chooseLocalFolder = async () => {
     setActionError(null)
-    let selection: string | string[] | null
+    let selection: string | null
     try {
-      selection = await openDialog({ directory: true, multiple: false, title: 'Choose an extension folder' })
+      selection = await chooseDirectory('Choose an extension folder')
     } catch (dialogError) {
       setActionError(errorMessage(dialogError))
       return

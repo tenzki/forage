@@ -1,4 +1,4 @@
-import { untrustedSourceMaterialSchema, type RuntimeTool, type UntrustedSourceMaterial } from '@forage/agent-runtime'
+import { untrustedSourceMaterialSchema, type RuntimeTool, type UntrustedSourceMaterial } from '@forage/agent-contracts'
 import { inspectPublicUrl, type PublicSourceIdentity } from './sourceUrl.js'
 import type { TranscriptProvider } from './transcript.js'
 
@@ -103,6 +103,7 @@ export function createServerToolRegistry(options: RegistryOptions): RuntimeTool[
   if (options.transcript) {
     tools.push({
       id: 'youtube_transcript', name: 'YouTube transcript', description: 'Retrieves a bounded transcript for a public YouTube video.',
+      replay: 'safe', origin: 'builtin',
       execute: async (arguments_, signal) => {
         const url = urlArgument(arguments_)
         const identity = await inspect(url)
@@ -118,12 +119,12 @@ export function createServerToolRegistry(options: RegistryOptions): RuntimeTool[
       },
     })
   }
-  if (options.webSearch) tools.push(simpleStringTool('web_search', 'Web search', 'Searches public web indexes.', 'query', options.webSearch))
+  if (options.webSearch) tools.push(simpleStringTool('web_search', 'Web search', 'Searches public web indexes.', 'query', 'safe', options.webSearch))
   if (options.outlineSearch) {
-    tools.push(simpleStringTool('outline_search', 'Outline search', 'Searches the current outline snapshot.', 'query', options.outlineSearch))
-    tools.push(simpleStringTool('search_outline', 'Search outline', 'Searches the current outline snapshot.', 'query', options.outlineSearch))
+    tools.push(simpleStringTool('outline_search', 'Outline search', 'Searches the current outline snapshot.', 'query', 'safe', options.outlineSearch))
+    tools.push(simpleStringTool('search_outline', 'Search outline', 'Searches the current outline snapshot.', 'query', 'safe', options.outlineSearch))
   }
-  if (options.imageGeneration) tools.push(simpleStringTool('generate_image', 'Generate image', 'Creates an image asset for the result.', 'prompt', options.imageGeneration))
+  if (options.imageGeneration) tools.push(simpleStringTool('generate_image', 'Generate image', 'Creates an image asset for the result.', 'prompt', 'unsafe', options.imageGeneration))
   return tools
 }
 
@@ -133,6 +134,8 @@ function sourceReaderTool(
 ): RuntimeTool {
   return {
     id, name, description,
+    // Reading a public page has no external effect, so an interrupted read may run again.
+    replay: 'safe', origin: 'builtin',
     execute: async (arguments_, signal): Promise<UntrustedSourceMaterial> => {
       const url = urlArgument(arguments_)
       const identity = await inspect(url)
@@ -208,11 +211,11 @@ function titleFromHtml(html: string): { title?: string } {
 }
 
 function simpleStringTool(
-  id: string, name: string, description: string, argumentName: string,
+  id: string, name: string, description: string, argumentName: string, replay: RuntimeTool['replay'],
   execute: (value: string, signal: AbortSignal) => Promise<unknown>,
 ): RuntimeTool {
   return {
-    id, name, description,
+    id, name, description, replay, origin: 'builtin',
     execute: (arguments_, signal) => {
       const value = arguments_[argumentName]
       if (typeof value !== 'string' || !value.trim() || value.length > 20_000) throw new Error(`${argumentName} is required.`)

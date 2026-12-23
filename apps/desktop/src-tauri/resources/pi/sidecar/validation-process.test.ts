@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionConfiguration } from '@forage/agent-runtime'
+import type { ExtensionConfiguration } from '@forage/agent-contracts'
 import { inventoryExtensions } from '@forage/extension-host'
 import { credentialFreeValidationEnvironment, validateEntryInProcess } from './validation-process'
 

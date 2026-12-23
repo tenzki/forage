@@ -20,7 +20,7 @@ describe('server agent settings', () => {
     })
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'server_connection_info') return { origin: 'https://forage.example', instanceId: 'server-1', outlineId: 'outline-1' }
-      if (command === 'server_agent_configuration') throw new Error('not published')
+      if (command === 'server_agent_configuration') throw { code: 'server_rejected', message: 'conflict: No server agent configuration has been published.', serverCode: 'configuration_not_published' }
       if (command === 'server_agent_automation') return { published: null }
       throw new Error(`unexpected command ${command}`)
     })

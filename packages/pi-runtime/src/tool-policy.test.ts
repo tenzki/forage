@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AgentRuntimeError } from '@forage/agent-runtime'
+import { AgentRuntimeError } from '@forage/agent-contracts'
 import { selectEffectiveTools } from './tool-policy'
 
 const tool = (name: string) => ({ name })

@@ -1,3 +1,4 @@
+/// <reference path="./dom-types.d.ts" />
 import { Extension, Mark, Node, getSchema, mergeAttributes } from '@tiptap/core'
 import BulletList from '@tiptap/extension-bullet-list'
 import ListItem from '@tiptap/extension-list-item'

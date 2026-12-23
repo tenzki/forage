@@ -890,3 +890,408 @@ fn durable_runs_resume_and_placement_settles_with_the_document_event() {
     store.append(&placed).unwrap();
     assert_eq!(store.events_after_sequence("outline-1", 0).unwrap().len(), 1);
 }
+
+fn schema_version(path: &std::path::Path) -> i64 {
+    Connection::open(path)
+        .expect("open database")
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read schema version")
+}
+
+fn remove_database(path: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
+    }
+}
+
+#[test]
+fn records_the_schema_version_of_a_fresh_database_and_reopens_without_migrating() {
+    let path = std::env::temp_dir().join(format!("forage-schema-fresh-{}.sqlite3", Uuid::new_v4()));
+    let store = EventStore::open(&path).expect("create event store");
+    store.append(&event("event-1", 0)).expect("append");
+    drop(store);
+    assert_eq!(schema_version(&path), forage_lib::persistence::SCHEMA_VERSION);
+
+    // A recorded version is trusted: reopening applies nothing and leaves the
+    // schema text exactly as it was.
+    let connection = Connection::open(&path).expect("open database");
+    let before: String = connection
+        .query_row(
+            "SELECT group_concat(sql, ';') FROM sqlite_master WHERE sql IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema");
+    drop(connection);
+    let store = EventStore::open(&path).expect("reopen event store");
+    assert_eq!(store.event("event-1").unwrap().unwrap().id, "event-1");
+    drop(store);
+    let after: String = Connection::open(&path)
+        .expect("open database")
+        .query_row(
+            "SELECT group_concat(sql, ';') FROM sqlite_master WHERE sql IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema");
+    assert_eq!(before, after);
+    assert_eq!(schema_version(&path), forage_lib::persistence::SCHEMA_VERSION);
+    remove_database(&path);
+}
+
+#[test]
+fn derives_the_version_of_a_database_created_before_version_tracking_once() {
+    let path = std::env::temp_dir().join(format!("forage-schema-legacy-{}.sqlite3", Uuid::new_v4()));
+    let connection = Connection::open(&path).expect("open legacy database");
+    // What a build without tracking left behind: migrations 1 to 3 applied, the
+    // run table still without `completed_unplaced`, and no recorded version.
+    connection
+        .execute_batch(include_str!("../migrations/0001_event_store.sql"))
+        .expect("first migration");
+    connection
+        .execute_batch(
+            &include_str!("../migrations/0002_agent_executor.sql")
+                .replace("'completed', 'completed_unplaced',", "'completed',"),
+        )
+        .expect("second migration");
+    connection
+        .execute_batch(include_str!("../migrations/0003_local_credentials.sql"))
+        .expect("third migration");
+    connection
+        .execute_batch(
+            "INSERT INTO local_agent_runs
+                (id,outline_id,snapshot_json,status,attempt_count,created_at,updated_at)
+             VALUES ('legacy-run','outline-1','{}','completed',1,
+                 '2026-09-19T10:00:00.000Z','2026-09-19T10:00:01.000Z');
+             INSERT INTO local_credentials(reference, secret, created_at, updated_at)
+             VALUES ('local-openai','secret','2026-09-19T10:00:00.000Z','2026-09-19T10:00:00.000Z');",
+        )
+        .expect("legacy rows");
+    drop(connection);
+    assert_eq!(schema_version(&path), 0);
+
+    let store = EventStore::open(&path).expect("open legacy event store");
+    assert_eq!(store.agent_run("legacy-run").unwrap().unwrap().status, "completed");
+    assert_eq!(store.load_credential("local-openai").unwrap(), "secret");
+    store
+        .admit_agent_run(&agent_run("unplaced", "queued"))
+        .expect("admit");
+    store
+        .begin_agent_attempt("unplaced", "2026-09-20T10:00:01.000Z")
+        .expect("begin");
+    store
+        .settle_agent_run(
+            "unplaced",
+            "completed_unplaced",
+            Some("result:unplaced"),
+            Some(&json!({ "version": 2, "nodes": [], "sources": [] })),
+            None,
+            "2026-09-20T10:00:02.000Z",
+        )
+        .expect("the migrated table accepts the newer status");
+    drop(store);
+    assert_eq!(schema_version(&path), forage_lib::persistence::SCHEMA_VERSION);
+
+    let store = EventStore::open(&path).expect("reopen migrated event store");
+    assert_eq!(store.agent_run("unplaced").unwrap().unwrap().status, "completed_unplaced");
+    drop(store);
+    remove_database(&path);
+}
+
+#[test]
+fn an_untracked_database_already_at_the_latest_shape_is_recorded_as_current() {
+    let path = std::env::temp_dir().join(format!("forage-schema-current-{}.sqlite3", Uuid::new_v4()));
+    let connection = Connection::open(&path).expect("open database");
+    for sql in [
+        include_str!("../migrations/0001_event_store.sql"),
+        include_str!("../migrations/0002_agent_executor.sql"),
+        include_str!("../migrations/0003_local_credentials.sql"),
+    ] {
+        connection.execute_batch(sql).expect("migration");
+    }
+    drop(connection);
+    assert_eq!(schema_version(&path), 0);
+    drop(EventStore::open(&path).expect("open event store"));
+    assert_eq!(schema_version(&path), forage_lib::persistence::SCHEMA_VERSION);
+    remove_database(&path);
+}
+
+#[test]
+fn refuses_a_database_from_a_newer_build_and_leaves_it_unchanged() {
+    let path = std::env::temp_dir().join(format!("forage-schema-newer-{}.sqlite3", Uuid::new_v4()));
+    let store = EventStore::open(&path).expect("create event store");
+    store.append(&event("event-1", 0)).expect("append");
+    drop(store);
+    let newer = forage_lib::persistence::SCHEMA_VERSION + 1;
+    let connection = Connection::open(&path).expect("open database");
+    connection
+        .pragma_update(None, "user_version", newer)
+        .expect("mark newer");
+    // Something only a newer build would have written.
+    connection
+        .execute_batch("CREATE TABLE from_a_newer_build (value TEXT)")
+        .expect("newer table");
+    drop(connection);
+    let before = std::fs::read(&path).expect("read database");
+
+    let error = match EventStore::open(&path) {
+        Ok(_) => panic!("opened a database from a newer build"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        forage_lib::persistence::StoreError::UnsupportedSchema { found, supported }
+            if found == newer && supported == forage_lib::persistence::SCHEMA_VERSION
+    ));
+    assert_eq!(std::fs::read(&path).expect("read database"), before);
+    assert_eq!(schema_version(&path), newer);
+    remove_database(&path);
+}
+
+#[test]
+fn concurrent_appends_get_gapless_sequences_and_keep_each_writers_order() {
+    use std::sync::{Arc, Barrier};
+
+    const WRITERS: usize = 8;
+    const EVENTS_PER_WRITER: usize = 40;
+
+    let path = std::env::temp_dir().join(format!("forage-concurrent-{}.sqlite3", Uuid::new_v4()));
+    let store = Arc::new(EventStore::open(&path).expect("open event store"));
+    let start = Arc::new(Barrier::new(WRITERS));
+
+    // Each writer behaves like the frontend's append queue: it waits for one
+    // append to return before issuing the next, while other writers interleave.
+    let writers = (0..WRITERS)
+        .map(|writer| {
+            let store = store.clone();
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                (0..EVENTS_PER_WRITER)
+                    .map(|index| {
+                        store
+                            .append(&event(&format!("writer-{writer}-event-{index:03}"), 0))
+                            .expect("append")
+                    })
+                    .collect::<Vec<i64>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    let returned = writers
+        .into_iter()
+        .map(|writer| writer.join().expect("writer thread"))
+        .collect::<Vec<_>>();
+
+    // The sequence an append returns only ever grows for its own writer.
+    for sequences in &returned {
+        assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    // Together the writers were handed every sequence exactly once, no gaps.
+    let mut all = returned.iter().flatten().copied().collect::<Vec<_>>();
+    all.sort_unstable();
+    let total = (WRITERS * EVENTS_PER_WRITER) as i64;
+    assert_eq!(all, (1..=total).collect::<Vec<_>>());
+
+    // Stored order agrees with what each append reported, and within one
+    // writer it is the order in which that writer issued its events.
+    let stored = store.events_after_sequence("outline-1", 0).expect("stored events");
+    assert_eq!(stored.len(), WRITERS * EVENTS_PER_WRITER);
+    for (writer, sequences) in returned.iter().enumerate() {
+        let prefix = format!("writer-{writer}-event-");
+        let own = stored
+            .iter()
+            .filter(|event| event.id.starts_with(&prefix))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            own.iter().map(|event| event.local_sequence).collect::<Vec<_>>(),
+            *sequences
+        );
+        assert_eq!(
+            own.iter().map(|event| event.id.clone()).collect::<Vec<_>>(),
+            (0..EVENTS_PER_WRITER)
+                .map(|index| format!("{prefix}{index:03}"))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        store.pending_events("outline-1", 1000).expect("outbox").len(),
+        WRITERS * EVENTS_PER_WRITER
+    );
+
+    drop(store);
+    remove_database(&path);
+}
+
+#[test]
+fn pages_events_after_a_sequence_in_order_until_a_short_page() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    for index in 1..=7 {
+        store
+            .append(&event(&format!("event-{index}"), 0))
+            .expect("append");
+    }
+    let mut other = event("other-outline-event", 0);
+    other.outline_id = "outline-2".to_string();
+    store.append(&other).expect("append other outline");
+
+    let ids = |events: &[forage_lib::persistence::StoredEvent]| {
+        events.iter().map(|event| event.id.clone()).collect::<Vec<_>>()
+    };
+
+    // Walk the log the way a caller pages it: from the last sequence seen,
+    // stopping at the first page shorter than the limit.
+    let mut cursor = 0;
+    let mut pages = Vec::new();
+    loop {
+        let page = store
+            .events_after_sequence_page("outline-1", cursor, 3)
+            .expect("page");
+        assert!(page.len() <= 3);
+        assert!(page.windows(2).all(|pair| pair[0].local_sequence < pair[1].local_sequence));
+        let short = page.len() < 3;
+        if let Some(last) = page.last() {
+            cursor = last.local_sequence;
+        }
+        pages.push(ids(&page));
+        if short {
+            break;
+        }
+    }
+    assert_eq!(
+        pages,
+        [
+            vec!["event-1", "event-2", "event-3"],
+            vec!["event-4", "event-5", "event-6"],
+            vec!["event-7"],
+        ]
+    );
+
+    // Paging returns exactly what the unbounded read returns.
+    let all = store.events_after_sequence("outline-1", 0).expect("all events");
+    assert_eq!(ids(&all), pages.concat());
+    assert_eq!(
+        ids(&store.events_after_sequence_page("outline-1", 0, 100).expect("one large page")),
+        ids(&all)
+    );
+    // An exact multiple ends with an empty page, and a zero limit asks for nothing.
+    assert_eq!(
+        store.events_after_sequence_page("outline-1", 4, 3).expect("exact page").len(),
+        3
+    );
+    assert!(store
+        .events_after_sequence_page("outline-1", 7, 3)
+        .expect("past the end")
+        .is_empty());
+    assert!(store
+        .events_after_sequence_page("outline-1", 0, 0)
+        .expect("zero limit")
+        .is_empty());
+}
+
+fn has_table(path: &std::path::Path, table: &str) -> bool {
+    Connection::open(path)
+        .expect("open database")
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )
+        .expect("look up table")
+}
+
+#[test]
+fn a_fresh_database_has_no_asset_cache_table() {
+    let path = std::env::temp_dir().join(format!("forage-schema-no-cache-{}.sqlite3", Uuid::new_v4()));
+    drop(EventStore::open(&path).expect("create event store"));
+    assert_eq!(forage_lib::persistence::SCHEMA_VERSION, 5);
+    assert_eq!(schema_version(&path), 5);
+    assert!(!has_table(&path, "asset_cache"));
+    assert!(has_table(&path, "outline_events"));
+    remove_database(&path);
+}
+
+#[test]
+fn a_version_four_database_loses_the_asset_cache_table_and_keeps_its_data() {
+    let path = std::env::temp_dir().join(format!("forage-schema-v4-{}.sqlite3", Uuid::new_v4()));
+    let connection = Connection::open(&path).expect("open database");
+    for sql in [
+        include_str!("../migrations/0001_event_store.sql"),
+        include_str!("../migrations/0002_agent_executor.sql"),
+        include_str!("../migrations/0003_local_credentials.sql"),
+        include_str!("../migrations/0004_completed_unplaced.sql"),
+    ] {
+        connection.execute_batch(sql).expect("migration");
+    }
+    connection
+        .execute_batch(
+            "INSERT INTO asset_cache(asset_id, media_type, byte_size, local_path, verified_at)
+             VALUES ('a', 'image/png', 1, '/tmp/a', '2026-09-19T10:00:00.000Z');
+             INSERT INTO local_credentials(reference, secret, created_at, updated_at)
+             VALUES ('local-openai','secret','2026-09-19T10:00:00.000Z','2026-09-19T10:00:00.000Z');",
+        )
+        .expect("rows");
+    connection.pragma_update(None, "user_version", 4).expect("version four");
+    drop(connection);
+    assert!(has_table(&path, "asset_cache"));
+
+    let store = EventStore::open(&path).expect("upgrade event store");
+    assert_eq!(store.load_credential("local-openai").unwrap(), "secret");
+    store.append(&event("event-1", 0)).expect("append after upgrade");
+    drop(store);
+    assert_eq!(schema_version(&path), 5);
+    assert!(!has_table(&path, "asset_cache"));
+    remove_database(&path);
+}
+
+#[test]
+fn a_pre_tracking_database_upgrades_with_or_without_the_asset_cache_table() {
+    for keep_asset_cache in [true, false] {
+        let path = std::env::temp_dir().join(format!("forage-schema-untracked-{}.sqlite3", Uuid::new_v4()));
+        let connection = Connection::open(&path).expect("open database");
+        connection
+            .execute_batch(include_str!("../migrations/0001_event_store.sql"))
+            .expect("first migration");
+        connection
+            .execute_batch(
+                &include_str!("../migrations/0002_agent_executor.sql")
+                    .replace("'completed', 'completed_unplaced',", "'completed',"),
+            )
+            .expect("second migration");
+        connection
+            .execute_batch(include_str!("../migrations/0003_local_credentials.sql"))
+            .expect("third migration");
+        connection
+            .execute_batch(
+                "INSERT INTO local_agent_runs
+                    (id,outline_id,snapshot_json,status,attempt_count,created_at,updated_at)
+                 VALUES ('legacy-run','outline-1','{}','completed',1,
+                     '2026-09-19T10:00:00.000Z','2026-09-19T10:00:01.000Z');",
+            )
+            .expect("legacy run");
+        if !keep_asset_cache {
+            connection
+                .execute_batch("DROP TABLE asset_cache")
+                .expect("remove table");
+        }
+        drop(connection);
+        assert_eq!(schema_version(&path), 0);
+
+        let store = EventStore::open(&path).expect("open pre-tracking database");
+        assert_eq!(store.agent_run("legacy-run").unwrap().unwrap().status, "completed");
+        drop(store);
+        assert_eq!(schema_version(&path), 5, "asset_cache kept: {keep_asset_cache}");
+        assert!(!has_table(&path, "asset_cache"));
+        // The run table went through the 0004 rebuild on the way.
+        let runs: String = Connection::open(&path)
+            .expect("open database")
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'local_agent_runs'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("run table");
+        assert!(runs.contains("'completed_unplaced'"));
+        remove_database(&path);
+    }
+}

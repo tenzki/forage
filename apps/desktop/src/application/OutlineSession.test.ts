@@ -4,7 +4,12 @@ import { createOutlineSchema } from '@forage/document'
 import { EditorState } from '@tiptap/pm/state'
 import { EMPTY_DOC } from '../editor/emptyDoc'
 import { captureDocumentEvent } from '../editor/eventCapture'
-import { OutlineSession, type OutlineSessionRepository } from './OutlineSession'
+import {
+  OutlineSession,
+  SAFETY_SYNC_INTERVAL_MS,
+  UNSTREAMED_SYNC_INTERVAL_MS,
+  type OutlineSessionRepository,
+} from './OutlineSession'
 import { DocumentCoordinator } from '../editor/DocumentCoordinator'
 import { collectBullets, findBullet } from '../editor/outlineModel'
 import { dispatchPersistentUndo, dispatchPersistentRedo, recordDocumentChange, type PersistentHistoryState } from '../editor/persistentHistory'
@@ -746,30 +751,113 @@ describe('OutlineSession synchronization', () => {
     expect(session.getSnapshot().streamSupported).toBe(false)
   })
 
-  it('lets an agent sync barrier wait for synchronization already in progress', async () => {
-    const repo = repository()
-    let release!: () => void
-    const blocked = new Promise<void>((resolve) => { release = resolve })
-    let syncCalls = 0
-    const session = new OutlineSession(repo.value, undefined, {
-      createSyncEngine: (onState) => ({
-        state: { kind: 'offline' }, historyInvalidated: false,
-        async sync() {
-          syncCalls += 1
-          await blocked
-          this.state = { kind: 'up-to-date', revision: 1 }
-          onState(this.state)
-        },
-      }),
-    })
+  it('serves a request made during a synchronization with one follow-up, and applies its projection', async () => {
+    const harness = syncHarness()
+    const session = harness.session
     await session.open()
+    harness.opened()
+    const projections: number[] = []
+    session.onProjection(() => { projections.push(session.context()!.baseRevision) })
 
-    const background = session.synchronize()
-    const barrier = session.synchronize()
-    release()
+    const first = session.synchronize()
+    await harness.started(1)
+    // The server moves on after the running synchronization has already pulled.
+    harness.serverRevision = 2
+    const second = session.synchronize()
+    const third = session.synchronize()
+    expect(third).toBe(second)
+    expect(harness.syncCalls).toBe(1)
 
-    await expect(barrier).resolves.toEqual(await background)
-    expect(syncCalls).toBe(1)
+    harness.release()
+    await first
+    expect(projections).toEqual([1])
+    await harness.started(2)
+    harness.release()
+    const result = await second
+
+    // No timer ran: the follow-up started when the first synchronization ended.
+    expect(harness.syncCalls).toBe(2)
+    expect(projections).toEqual([1, 2])
+    expect(result).not.toBeNull()
+    expect(session.context()?.baseRevision).toBe(2)
+  })
+
+  it('delivers a projection to the subscriber even when the requester passed nothing', async () => {
+    const harness = syncHarness()
+    await harness.session.open()
+    harness.opened()
+    const received: unknown[] = []
+    const unsubscribe = harness.session.onProjection((projection) => { received.push(projection) })
+
+    const pending = harness.session.synchronize()
+    await harness.started(1)
+    harness.release()
+    const result = await pending
+    expect(received).toEqual([result])
+
+    unsubscribe()
+    const later = harness.session.synchronize()
+    await harness.started(2)
+    harness.release()
+    await later
+    expect(received).toHaveLength(1)
+  })
+
+  it('schedules synchronization on a timer, on focus and on reconnect, and stops cleanly', async () => {
+    const harness = syncHarness({ gated: false })
+    const session = harness.session
+    await session.open()
+    harness.opened()
+    const environment = scheduleEnvironment()
+
+    // Stream and run triggers are ignored until something can show their result.
+    await expect(session.notifyRemoteChange()).resolves.toBeNull()
+    expect(harness.syncCalls).toBe(0)
+
+    const stop = session.startSyncSchedule(environment)
+    await harness.settled(session)
+    expect(harness.syncCalls).toBe(1)
+    // A local outline has nothing to poll for, so only the safety interval applies.
+    expect(environment.timers.map((timer) => timer.delay)).toEqual([SAFETY_SYNC_INTERVAL_MS])
+
+    environment.timers[0]!.handler()
+    await harness.settled(session)
+    expect(harness.syncCalls).toBe(2)
+    expect(environment.timers).toHaveLength(2)
+
+    environment.emit('focus')
+    await harness.settled(session)
+    environment.emit('online')
+    await harness.settled(session)
+    expect(harness.syncCalls).toBe(4)
+
+    await session.notifyRemoteChange()
+    expect(harness.syncCalls).toBe(5)
+
+    stop()
+    expect(environment.cleared).toEqual([environment.timers[1]!.handle])
+    expect(environment.listenerCount()).toBe(0)
+    await expect(session.notifyRemoteChange()).resolves.toBeNull()
+    expect(harness.syncCalls).toBe(5)
+  })
+
+  it('polls a server outline quickly only while its stream is not live', async () => {
+    const harness = syncHarness({ gated: false, server: true })
+    const session = harness.session
+    await session.open()
+    harness.opened()
+    const environment = scheduleEnvironment()
+    environment.live = false
+
+    const stop = session.startSyncSchedule(environment)
+    await harness.settled(session)
+    environment.live = true
+    environment.timers[0]!.handler()
+    await harness.settled(session)
+    stop()
+
+    expect(environment.timers.map((timer) => timer.delay))
+      .toEqual([UNSTREAMED_SYNC_INTERVAL_MS, SAFETY_SYNC_INTERVAL_MS])
   })
 
   it('reports projection-application failures through synchronization status', async () => {
@@ -800,9 +888,10 @@ describe('OutlineSession synchronization', () => {
     await session.open()
     opened = true
 
-    const result = await session.synchronize(() => {
+    session.onProjection(() => {
       throw new Error('projection rejected')
     })
+    const result = await session.synchronize()
 
     expect(result).toBeNull()
     expect(session.getSnapshot().syncState).toEqual({
@@ -811,6 +900,90 @@ describe('OutlineSession synchronization', () => {
     })
   })
 })
+
+/** A session whose fake engine reports `serverRevision` and, when gated, waits for `release`. */
+function syncHarness(options: { gated?: boolean; server?: boolean } = {}) {
+  const gated = options.gated ?? true
+  let isOpen = false
+  let release: (() => void) | null = null
+  let pulledRevision = 0
+  const harness = {
+    syncCalls: 0,
+    serverRevision: 1,
+    opened: () => { isOpen = true },
+    release: () => { const open = release; release = null; open?.() },
+    /** Resolves once the engine has been asked to sync `count` times and is waiting. */
+    started: async (count: number) => {
+      for (let turn = 0; turn < 50 && !(harness.syncCalls >= count && (!gated || release)); turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      expect(harness.syncCalls).toBe(count)
+    },
+    settled: async (session: OutlineSession) => {
+      for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+      await session.acknowledgeEdits()
+    },
+    session: null as unknown as OutlineSession,
+  }
+  const repo = repository({
+    ...(options.server ? {
+      storageMode: async () => 'server' as const,
+      serverConnection: async () => ({ origin: 'https://notes.example.com', instanceId: 'instance-1', outlineId: 'outline-1' }),
+    } : {}),
+    loadReplayInput: async () => {
+      if (!isOpen && !options.server) return null
+      const state = createInitialOutlineStateForTest()
+      return {
+        checkpoint: {
+          id: 'checkpoint-1', outlineId: 'outline-1', documentVersion: 1,
+          schemaEpoch: 1, localSequence: 0, serverRevision: pulledRevision,
+          stateJson: JSON.stringify(state), integrityHash: 'a'.repeat(64),
+          createdAt: '2026-09-04T12:00:00.000Z',
+        },
+        state,
+        events: [],
+      }
+    },
+  })
+  harness.session = new OutlineSession(repo.value, undefined, {
+    createSyncEngine: (onState) => ({
+      state: { kind: 'offline' }, historyInvalidated: false,
+      async sync() {
+        harness.syncCalls += 1
+        // The pull happens here; a later server change is invisible to this run.
+        const revision = harness.serverRevision
+        if (gated) await new Promise<void>((resolve) => { release = resolve })
+        pulledRevision = revision
+        this.state = { kind: 'up-to-date', revision }
+        onState(this.state)
+      },
+    }),
+  })
+  return harness
+}
+
+function scheduleEnvironment() {
+  const listeners = new Map<string, Set<() => void>>()
+  const environment = {
+    live: true,
+    timers: [] as Array<{ handle: number; delay: number; handler: () => void }>,
+    cleared: [] as number[],
+    setTimeout(handler: () => void, delay: number) {
+      const handle = environment.timers.length + 1
+      environment.timers.push({ handle, delay, handler })
+      return handle
+    },
+    clearTimeout(handle: number) { environment.cleared.push(handle) },
+    addEventListener(type: 'focus' | 'online', listener: () => void) {
+      listeners.set(type, (listeners.get(type) ?? new Set()).add(listener))
+    },
+    removeEventListener(type: 'focus' | 'online', listener: () => void) { listeners.get(type)?.delete(listener) },
+    streamLive: () => environment.live,
+    emit(type: 'focus' | 'online') { for (const listener of [...(listeners.get(type) ?? [])]) listener() },
+    listenerCount: () => [...listeners.values()].reduce((count, set) => count + set.size, 0),
+  }
+  return environment
+}
 
 function createInitialOutlineStateForTest(): OutlineState {
   return {

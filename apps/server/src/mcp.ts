@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { mcpImportSchema, type McpConnection, type McpRunConnection, type McpServerConfig } from '@forage/agent-runtime'
+import { mcpImportSchema, type McpConnection, type McpRunConnection, type McpServerConfig } from '@forage/agent-contracts'
 import { discoverMcp } from '@forage/mcp-host'
 
 export function resolveMcpEnvironment(config: McpServerConfig, environment: Record<string, string | undefined>): McpServerConfig {

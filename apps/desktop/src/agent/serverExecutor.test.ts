@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { RunInput } from '@forage/agent-runtime'
+import type { RunInput } from '@forage/agent-contracts'
 import { ServerAgentExecutor, TauriServerAgentTransport } from './serverExecutor'
 import { AGENT_POLL_MS, AGENT_STREAM_BACKSTOP_MS, AgentRunSignals } from './agentRunSignals'
 import { StreamLivenessTracker } from '../sync/streamLiveness'

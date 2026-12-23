@@ -1,8 +1,9 @@
 import { resolveCodexAuth, type CodexAuthConfig, type GenerateInput, type GenerateOptions } from './client'
 import { validateGeneratedImage, type GeneratedImageData } from '../editor/generatedImage'
 import { PiSidecarClient, type PiSidecarEvent } from './piSidecarClient'
+import { encodeSidecarRunPayload } from '@forage/protocol/sidecar'
 import { safeToolDetail, type ActivityReporter } from './activity'
-import { hasMcpTools, type LocalExtensionSnapshot, type RunThread, type McpRunConnection } from '@forage/agent-runtime'
+import { hasMcpTools, type LocalExtensionSnapshot, type RunThread, type McpRunConnection } from '@forage/agent-contracts'
 
 export type PiOutlineNode =
   | { text: string; children?: PiOutlineNode[] }
@@ -17,24 +18,6 @@ export interface PiSourceReference {
 export interface PiGenerateOptions extends GenerateOptions {
   onOutline?: (nodes: PiOutlineNode[], sources: PiSourceReference[]) => void | Promise<void>
   onActivity?: ActivityReporter
-}
-
-interface RunPayload {
-  runId: string
-  instructions: string
-  prompt: string
-  context: string[]
-  enabledToolIds: string[]
-  requiredToolIds: string[]
-  customTools: Array<{ name: string; description: string; urlTemplate: string }>
-  /** Serialized outline snapshot for the search_outline tool. */
-  outlineSnapshot?: string
-  extensionSnapshot?: LocalExtensionSnapshot
-  extensionSecrets?: Record<string, Record<string, string>>
-  mcpConnections?: McpRunConnection[]
-  /** The call conversation turn; replies resume the call's stored session. */
-  thread?: RunThread
-  invocationOutline?: string[]
 }
 
 export async function generateWithPi(
@@ -167,7 +150,7 @@ export async function generateWithPi(
     })
     if (options.signal?.aborted) throw new DOMException('Generation cancelled.', 'AbortError')
     client.setMcpAuthorization?.(input.mcpConnections ?? [])
-    const payload = encodePayload({
+    const payload = encodeSidecarRunPayload({
       runId: input.runId ?? `run-${startedAt}`,
       instructions: [input.agent?.systemPrompt, input.skill.systemPrompt].filter(Boolean).join('\n\n'),
       prompt: input.prompt,
@@ -263,13 +246,4 @@ function extensionActivityLabel(event: PiSidecarEvent, fallback: string): string
 
 function extensionActivityDetail(event: PiSidecarEvent, detail: string): string {
   return typeof event.installationId === 'string' ? `${detail} · ${event.installationId}` : detail
-}
-
-export function encodePayload(payload: RunPayload): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(payload))
-  let binary = ''
-  for (let offset = 0; offset < bytes.length; offset += 8_192) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8_192))
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }

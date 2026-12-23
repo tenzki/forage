@@ -53,7 +53,7 @@ export class PostgresProviderCredentialStore implements ProviderCredentialStore 
     try {
       await client.query('BEGIN')
       const selected = await client.query<CredentialRow>('SELECT * FROM agent_provider_credentials WHERE id = $1 FOR UPDATE', [id])
-      if (!selected.rows[0]) throw new CredentialServiceError('authentication_required', 'Credential is unavailable.')
+      if (!selected.rows[0]) throw new CredentialServiceError('credential_unavailable', 'Credential is unavailable.')
       const changed = await operation(fromRow(selected.rows[0]))
       await update(client, changed.record)
       await client.query('COMMIT')

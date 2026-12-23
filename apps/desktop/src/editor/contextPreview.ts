@@ -2,7 +2,7 @@ import { Extension, type Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import type { ExtensionSkillPreparedPlan } from '@forage/agent-runtime'
+import type { ExtensionSkillPreparedPlan } from '@forage/agent-contracts'
 import type { ResolvedExtensionSkillContext } from '../agent/context'
 
 interface ContextPreviewValue {

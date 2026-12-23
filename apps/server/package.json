@@ -16,7 +16,7 @@
   "dependencies": {
     "@forage/mcp-host": "workspace:*",
     "@fastify/websocket": "^11.3.0",
-    "@forage/agent-runtime": "workspace:*",
+    "@forage/agent-contracts": "workspace:*",
     "@forage/document": "workspace:*",
     "@forage/domain": "workspace:*",
     "@forage/pi-runtime": "workspace:*",

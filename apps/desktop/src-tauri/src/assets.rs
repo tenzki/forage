@@ -129,13 +129,20 @@ impl AssetStore {
     }
 
     pub fn metadata_for(&self, asset_id: &str) -> AssetResult<AssetMetadata> {
+        self.read_with_metadata(asset_id)
+            .map(|(metadata, _)| metadata)
+    }
+
+    /// The asset's bytes with their metadata, from one read and one hash check.
+    pub fn read_with_metadata(&self, asset_id: &str) -> AssetResult<(AssetMetadata, Vec<u8>)> {
         let bytes = self.read_verified(asset_id)?;
         let media_type = detect_media_type(&bytes).ok_or(AssetError::UnsupportedMedia)?;
-        Ok(AssetMetadata {
+        let metadata = AssetMetadata {
             asset_id: asset_id.to_string(),
             media_type: media_type.to_string(),
             byte_size: bytes.len(),
-        })
+        };
+        Ok((metadata, bytes))
     }
 }
 

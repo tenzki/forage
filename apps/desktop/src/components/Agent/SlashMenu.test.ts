@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ExtensionCatalog } from '@forage/agent-runtime'
+import type { ExtensionCatalog } from '@forage/agent-contracts'
 import type { SkillDefinition } from '../../agent/definitions'
 import { skillAllowsEmptyPrompt, skillInvocationPrompt } from './SlashMenu'
 

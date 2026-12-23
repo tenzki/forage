@@ -1,13 +1,7 @@
-// Starting skill runs from outside the slash menu.
-//
-// Editor surfaces forward these requests to the skill execution service, which
-// owns settings, credentials, tool admission, and local/backend routing. The
-// window event supplies the active editor for reader and activity-panel actions;
-// it carries no execution configuration or credentials.
+// Replies to earlier skill calls: what a follow-up run asks for and how its
+// prompt is built. Runs themselves start through `SkillRunController`.
 
 import type { SkillCallGroup } from './skillCalls'
-
-export const OUTLINE_RUN_SKILL_EVENT = 'outline:run-skill'
 
 /** A follow-up iteration of an earlier run of the same skill on the same bullet. */
 export interface SkillRunSteering {
@@ -31,7 +25,8 @@ export interface SkillRunConversation {
   replacesRunId?: string
 }
 
-export interface SkillRunRequest {
+/** A follow-up run of the skill a call was made with, named by the label the call recorded. */
+export interface SkillReplyRequest {
   invocationNodeId: string
   skillLabel: string
   prompt: string
@@ -44,7 +39,7 @@ export interface SkillRunRequest {
  * the call has none (extension skills, older history) and the reply takes the
  * legacy single-shot steering path.
  */
-export function conversationReply(group: SkillCallGroup, note: string): SkillRunRequest | null {
+export function conversationReply(group: SkillCallGroup, note: string): SkillReplyRequest | null {
   const callId = group.latest.thread?.callId
   if (!callId || !group.nodeId || !group.skillLabel) return null
   const turns = group.iterations.map(({ call }) => call).filter((call) => call.thread?.callId === callId)
@@ -67,10 +62,6 @@ export function conversationReply(group: SkillCallGroup, note: string): SkillRun
     prompt: note,
     conversation: { callId, turn, ...(replaced ? { replacesRunId: replaced.id } : {}) },
   }
-}
-
-export function requestSkillRun(request: SkillRunRequest): void {
-  window.dispatchEvent(new CustomEvent<SkillRunRequest>(OUTLINE_RUN_SKILL_EVENT, { detail: request }))
 }
 
 const REVISION_MARKER = /\n\nRevision (\d+) requested by the user: (.*?)\n/su

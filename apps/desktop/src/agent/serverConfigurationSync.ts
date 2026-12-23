@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../native/invoke'
 import { create } from 'zustand'
-import type { PortableAgentConfiguration } from '@forage/agent-runtime'
+import type { PortableAgentConfiguration } from '@forage/agent-contracts'
 import type { ServerConnectionInfo } from '../persistence/eventStore'
 import { useSettingsStore } from '../store/settingsStore'
 import {

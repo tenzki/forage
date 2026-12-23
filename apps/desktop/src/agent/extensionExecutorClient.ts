@@ -1,5 +1,4 @@
-import { resolveResource } from '@tauri-apps/api/path'
-import { Command, type Child } from '@tauri-apps/plugin-shell'
+import { SidecarProcess } from '../native/sidecarProcess'
 import {
   extensionSkillAdmittedPlanSchema,
   localExtensionExecutorSnapshotSchema,
@@ -12,7 +11,7 @@ import {
   type ExtensionSkillContextSnapshot,
   type ExtensionSkillResult,
   type LocalExtensionExecutorSnapshot,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 const STDOUT_LINE_LIMIT = 2_000_000
 const DEFAULT_TIMEOUT_MS = 20_000
@@ -59,9 +58,8 @@ interface PendingRequest {
 }
 
 export class ExtensionExecutorClient implements ExtensionExecutorBridge {
-  private child: Child | null = null
+  private process: SidecarProcess | null = null
   private pending = new Map<string, PendingRequest>()
-  private stdoutBuffer = ''
   private sequence = 0
   private starting: Promise<void> | null = null
 
@@ -97,28 +95,30 @@ export class ExtensionExecutorClient implements ExtensionExecutorBridge {
   }
 
   async stop(): Promise<void> {
-    const child = this.child
-    this.child = null
-    if (child) await child.kill().catch(() => undefined)
+    const process = this.process
+    this.process = null
+    if (process) await process.kill()
     this.rejectPending(new Error('Extension executor subprocess stopped.'))
   }
 
   private async start(): Promise<void> {
-    if (this.child) return
+    if (this.process) return
     if (this.starting) return this.starting
     this.starting = (async () => {
-      const entryPath = await resolveResource('resources/pi/sidecar/dist/executor.mjs')
-      const command = Command.create('node-sidecar', [entryPath], { env: {} })
       let ready: () => void = () => undefined
       let fail: (error: Error) => void = () => undefined
       const startup = new Promise<void>((resolve, reject) => { ready = resolve; fail = reject })
+      void startup.catch(() => undefined)
       const timeout = setTimeout(() => fail(new Error('Extension executor startup timed out.')), DEFAULT_TIMEOUT_MS)
-      command.stdout.on('data', (data) => this.handleStdout(data, ready))
-      command.stderr.on('data', () => undefined)
-      command.on('error', (error) => this.fail(new Error(error)))
-      command.on('close', ({ code, signal }) => this.fail(new Error(`Extension executor exited unexpectedly (code ${code}, signal ${signal}).`)))
       try {
-        this.child = await command.spawn()
+        this.process = await SidecarProcess.spawn({
+          entry: 'executor',
+          label: 'Extension executor',
+          env: {},
+          maxLineCharacters: STDOUT_LINE_LIMIT,
+          onMessage: (message) => this.handleMessage(message, ready),
+          onFailure: (error) => { fail(error); this.fail(error) },
+        })
         await startup
       } catch (error) {
         await this.stop()
@@ -136,7 +136,8 @@ export class ExtensionExecutorClient implements ExtensionExecutorBridge {
     callbacks?: ExtensionExecutorCallbacks,
     timeoutMs = DEFAULT_TIMEOUT_MS,
   ): Promise<Record<string, unknown>> {
-    if (!this.child) return Promise.reject(new Error('Extension executor subprocess is not running.'))
+    const process = this.process
+    if (!process) return Promise.reject(new Error('Extension executor subprocess is not running.'))
     callbacks?.signal?.throwIfAborted()
     const requestId = `executor-request-${Date.now()}-${++this.sequence}`
     return new Promise((resolve, reject) => {
@@ -149,39 +150,32 @@ export class ExtensionExecutorClient implements ExtensionExecutorBridge {
         const abort = () => {
           this.finish(requestId)
           reject(new DOMException('Extension executor operation was cancelled.', 'AbortError'))
-          void this.child?.write(`${JSON.stringify({ version: 1, kind: 'request', requestId: `${requestId}-cancel`, operation: 'cancel', targetRequestId: requestId })}\n`)
+          void this.process?.write({ version: 1, kind: 'request', requestId: `${requestId}-cancel`, operation: 'cancel', targetRequestId: requestId }).catch(() => undefined)
         }
         callbacks.signal.addEventListener('abort', abort, { once: true })
         pending.removeAbort = () => callbacks.signal?.removeEventListener('abort', abort)
       }
       this.pending.set(requestId, pending)
-      void this.child!.write(`${JSON.stringify({ version: 1, kind: 'request', requestId, operation, ...value })}\n`).catch((error) => {
+      void process.write({ version: 1, kind: 'request', requestId, operation, ...value }).catch((error) => {
         this.finish(requestId)
         reject(new Error(`Could not write extension executor request. ${message(error)}`))
       })
     })
   }
 
-  private handleStdout(data: string, ready: () => void): void {
-    this.stdoutBuffer += data
-    if (this.stdoutBuffer.length > STDOUT_LINE_LIMIT) return this.fail(new Error('Extension executor output exceeded the allowed message size.'))
-    const lines = this.stdoutBuffer.split('\n')
-    this.stdoutBuffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let value: unknown
-      try { value = JSON.parse(line) } catch { return this.fail(new Error('Extension executor emitted malformed protocol output.')) }
+  private handleMessage(value: unknown, ready: () => void): void {
+    {
       const event = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-      if (event.kind === 'ready') { ready(); continue }
+      if (event.kind === 'ready') { ready(); return }
       const requestId = typeof event.requestId === 'string' ? event.requestId : ''
       const pending = this.pending.get(requestId)
-      if (!pending) continue
+      if (!pending) return
       if (event.kind === 'event') {
         if (event.type === 'progress') pending.callbacks?.onProgress?.(event.value as ExtensionProgress)
         if (event.type === 'log') pending.callbacks?.onLog?.(event.value as ExtensionLogEntry)
-        continue
+        return
       }
-      if (event.kind !== 'response' || event.operation !== pending.operation) continue
+      if (event.kind !== 'response' || event.operation !== pending.operation) return
       this.finish(requestId)
       if (event.ok === true) pending.resolve(event)
       else {
@@ -208,7 +202,7 @@ export class ExtensionExecutorClient implements ExtensionExecutorBridge {
   }
 
   private fail(error: Error): void {
-    this.child = null
+    this.process = null
     this.rejectPending(error)
   }
 

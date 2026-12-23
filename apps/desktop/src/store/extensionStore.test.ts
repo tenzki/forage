@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ExtensionCatalog, ExtensionManagementResponse } from '@forage/agent-runtime'
+import type { ExtensionCatalog, ExtensionManagementResponse } from '@forage/agent-contracts'
 import { setExtensionManagementTransportForTests, useExtensionStore } from './extensionStore'
 import { useSettingsStore } from './settingsStore'
 import type { ExtensionManagementCommand } from '../agent/extensionManagementClient'
+import type { FakeSettingsRepository } from './fakeSettingsRepository'
 
-const disk = vi.hoisted(() => ({ set: vi.fn(async () => undefined), save: vi.fn(async () => undefined) }))
-vi.mock('@tauri-apps/plugin-store', () => ({ load: vi.fn(async () => disk) }))
+// The extension store reads the application's settings store; give that one a fake repository.
+const settings = vi.hoisted(() => ({ repository: null as unknown as FakeSettingsRepository }))
+vi.mock('./settingsStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./settingsStore')>()
+  const { createFakeSettingsRepository } = await import('./fakeSettingsRepository')
+  settings.repository = createFakeSettingsRepository()
+  return { ...actual, useSettingsStore: actual.createSettingsStore({ repository: settings.repository }) }
+})
+const disk = { set: vi.spyOn(settings.repository.file, 'set'), save: vi.spyOn(settings.repository.file, 'save') }
 
 const catalog: ExtensionCatalog = {
   version: 1, revision: 'a'.repeat(64), entries: [{

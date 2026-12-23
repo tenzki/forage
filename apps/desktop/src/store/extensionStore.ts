@@ -6,14 +6,14 @@ import type {
   ExtensionSkillConfigurationForm,
   ExtensionSourceConfiguration,
   ExtensionSourceRequest,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { ExtensionManagementClient, type ExtensionManagementCommand } from '../agent/extensionManagementClient'
 import { useSettingsStore } from './settingsStore'
 import { BUILTIN_TOOL_OPTIONS } from '../agent/tools'
 
 interface ExtensionManagementTransport {
   start(): Promise<void>
-  request(command: ExtensionManagementCommand): Promise<import('@forage/agent-runtime').ExtensionManagementResponse>
+  request(command: ExtensionManagementCommand): Promise<import('@forage/agent-contracts').ExtensionManagementResponse>
 }
 
 let transport: ExtensionManagementTransport | null = null
@@ -66,7 +66,7 @@ interface ExtensionState {
   error: string | null
   refresh: () => Promise<void>
   installLocal: (path: string) => Promise<void>
-  previewInstall: (source: ExtensionSourceRequest) => Promise<NonNullable<Extract<import('@forage/agent-runtime').ExtensionManagementResponse, { ok: true }>['preview']>>
+  previewInstall: (source: ExtensionSourceRequest) => Promise<NonNullable<Extract<import('@forage/agent-contracts').ExtensionManagementResponse, { ok: true }>['preview']>>
   install: (source: ExtensionSourceRequest, previewId: string) => Promise<void>
   enable: (installationId: string) => Promise<void>
   disable: (installationId: string) => Promise<void>

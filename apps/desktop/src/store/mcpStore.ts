@@ -1,11 +1,11 @@
 import { create } from 'zustand'
-import { load } from '@tauri-apps/plugin-store'
-import { invoke } from '@tauri-apps/api/core'
+import { loadPluginStore } from '../native/pluginStore'
+import { serverMcpInventory } from '../native/serverConnection'
 import {
   mcpConnectionAvailable, mcpConnectionSchema, mcpImportSchema, mcpInventorySchema, mcpServerConfigSchema, retainMcpToolIds,
   type McpOAuthProgress,
   type McpConnection, type McpDiscovery, type McpRunConnection, type McpServerConfig, type McpSnapshot,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { nativeLocalCredentialVault } from '../agent/localCredentials'
 import { discoverLocalMcp, resolveLocalMcpCandidate, scanLocalMcp } from '../agent/mcpManagementClient'
 import { useSettingsStore } from './settingsStore'
@@ -25,9 +25,9 @@ export interface McpStoreDependencies {
   invalidateAuthorization?: typeof invalidateMcpAuthorization
 }
 const defaults: McpStoreDependencies = {
-  read: async () => (await load('mcp-connections.json', { autoSave: false })).get('connections'),
+  read: async () => (await loadPluginStore('mcp-connections.json', { autoSave: false })).get('connections'),
   write: async (connections) => {
-    const store = await load('mcp-connections.json', { autoSave: false })
+    const store = await loadPluginStore('mcp-connections.json', { autoSave: false })
     await store.set('connections', connections)
     await store.save()
   },
@@ -39,7 +39,7 @@ const defaults: McpStoreDependencies = {
   deauthorize: async (ids) => {
     for (const id of ids) await useSettingsStore.getState().setToolEnabled(id, false)
   },
-  serverInventory: () => invoke('server_mcp_inventory'),
+  serverInventory: serverMcpInventory,
   scan: scanLocalMcp,
   resolveCandidate: resolveLocalMcpCandidate,
 }

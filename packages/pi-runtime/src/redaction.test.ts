@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { redactValue, redactedModels } from './redaction'
+import { redactSecrets, redactStrings, redactValue } from './redaction'
+import { redactedModels } from './redacted-models'
 import { scriptedModel, fauxAssistantMessage } from './scripted-model.test-support'
 
 it('redacts known secrets, credential patterns and incomplete credential suffixes before checkpointing', () => {
@@ -18,4 +19,13 @@ describe('fenced model streams', () => {
     expect(result.stopReason).toBe('error')
     expect(model.faux.state.callCount).toBe(0)
   })
+})
+
+it('removes the longest secret first and applies one walker to keys and values', () => {
+  expect(redactSecrets('token abcdef', ['abc', 'abcdef'])).toBe('token [redacted]')
+  expect(redactSecrets('ab abcdefgh', ['ab', 'abcdefgh'], { minimumLength: 8, marker: '[X]' })).toBe('ab [X]')
+  expect(redactSecrets('kept', [undefined, ''])).toBe('kept')
+  const upper = (text: string) => text.toUpperCase()
+  expect(redactStrings({ a: ['b', { c: 1 }] }, upper)).toEqual({ a: ['B', { c: 1 }] })
+  expect(redactStrings({ a: 'b' }, upper, { keys: true })).toEqual({ A: 'B' })
 })

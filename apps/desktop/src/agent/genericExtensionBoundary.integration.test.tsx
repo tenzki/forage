@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { extensionExecutorOptions } from '../store/extensionStore'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -12,7 +13,7 @@ import {
   type ExtensionConfiguration,
   type ExtensionJsonObject,
   type ExtensionSkillDefinition,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { labelNotesExecutor } from '../../../../extensions/reference/src/index'
 import { BulletAttributes } from '../editor/extensions'
 import { InternalLink } from '../editor/internalLinks'
@@ -171,7 +172,7 @@ describe('non-evaluation extension boundary proof', () => {
 
     editor = createEditor()
     const configuredSkill = { ...skill, configuration: configured }
-    const prepared = await prepareExtensionSkillInvocation({
+    const prepared = await prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill: configuredSkill,
       prompt: '',
       doc: editor.state.doc,
@@ -207,14 +208,14 @@ describe('non-evaluation extension boundary proof', () => {
     editor.commands.redo()
     expect(editor.state.doc.textContent).toContain('Found: alpha: Alpha note')
 
-    expect(() => selectedExtensionExecutor(configuredSkill, null)).toThrow(/not installed/i)
+    expect(() => selectedExtensionExecutor(configuredSkill, null, extensionExecutorOptions)).toThrow(/not installed/i)
     expect(editor.state.doc.textContent).toContain('Found: alpha: Alpha note')
     expect(() => assertExtensionExecutionLocation('server')).toThrow(/no desktop fallback/i)
   })
 
   it('propagates cancellation through the same generic executor contract', async () => {
     editor = createEditor()
-    const prepared = await prepareExtensionSkillInvocation({
+    const prepared = await prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill: { ...skill, configuration: { contains: 'alpha', prefix: 'Found' } },
       prompt: '',
       doc: editor.state.doc,
@@ -269,7 +270,7 @@ describe('non-evaluation extension boundary proof', () => {
 
     editor = createEditor()
     const configuredSkill = { ...skill, configuration: { contains: 'alpha', prefix: 'Restarted' } }
-    const prepared = await prepareExtensionSkillInvocation({
+    const prepared = await prepareExtensionSkillInvocation({ executorOptions: extensionExecutorOptions,
       skill: configuredSkill,
       prompt: '',
       doc: editor.state.doc,

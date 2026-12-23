@@ -6,7 +6,8 @@
 // elements, never as HTML, so nothing from the remote page can run or style
 // itself inside the app. Like previews, nothing fetched here is persisted.
 
-import { fetchWithTimeout, validatePublicWebUrl } from '../agent/tools'
+import { validatePublicWebUrl } from '../lib/url'
+import { fetchWithTimeout } from '../native/http'
 
 export type ReaderInline =
   | { type: 'text'; text: string }

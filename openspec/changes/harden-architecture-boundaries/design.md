@@ -150,9 +150,9 @@ Phases are independently shippable and ordered by risk reduction per effort:
 - Unused schema (`asset_cache`, `provisioning_steps`, two `agent_runs` columns) is dropped in a later migration, after one release in which nothing references it.
 - The `legacy` engine and `FORAGE_AGENT_ENGINE` are removed; setting the variable to `legacy` fails startup with a clear message.
 
-## Open Questions
+## Resolved Questions
 
-- Attempt limit for MCP-tool runs on the durable runtime: one, or the configured maximum? Needed before Decision 1's admission function is written.
-- Should dropping the unused server schema wait for a release, or go with the ledger migration?
-- Is there appetite for a CI workflow in this change? Several requirements assume the default test command runs somewhere on every change.
-- CSS: split `style.css` per feature in this change, or track separately as a design-system task? It is mechanical but large, and overlaps the unarchived `redesign-settings` change.
+- **Attempt limit for MCP-tool runs on the durable runtime: one.** MCP tool calls may have external side effects and are not replay-safe, so such a run is never retried automatically. Both repositories and the admission function encode this.
+- **Unused server schema is dropped in this change** (task 10.6), not after a release. The Migration Plan line about waiting is superseded.
+- **No CI workflow in this change.** Boundary and contract tests are enforced by `pnpm test` locally; PostgreSQL contract tests still need `TEST_DATABASE_URL`.
+- **`style.css` is not split in this change.** Task 11.1 moves to a separate change after `redesign-settings` lands.

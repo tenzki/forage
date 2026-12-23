@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { invoke } from '../native/invoke'
+import { listen } from '../native/events'
 import { z } from 'zod'
 import { outlineStreamServerFrameSchema } from '@forage/protocol'
 import type { EventEnvelope } from '@forage/domain'

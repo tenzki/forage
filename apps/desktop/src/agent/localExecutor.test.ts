@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ActivityEvent, RunInput, StructuredResult } from '@forage/agent-runtime'
+import type { ActivityEvent, RunInput, StructuredResult } from '@forage/agent-contracts'
 import { LocalAgentExecutor, type LocalRunRepository } from './localExecutor'
 
 function input(runId = 'run-1'): RunInput {

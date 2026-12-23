@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { mcpConnectionAvailable, type McpConnection } from '@forage/agent-runtime'
+import { mcpConnectionAvailable, type McpConnection } from '@forage/agent-contracts'
 import { useSettingsStore } from '../../store/settingsStore'
 import { Button } from '../ui/Button'
 import { SwitchFieldInput } from '../ui/SwitchFieldInput'

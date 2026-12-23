@@ -1,9 +1,13 @@
 import type { Static, Tool, TSchema, ToolResultMessage } from '@earendil-works/pi-ai'
+import type { RuntimeToolOrigin, RuntimeToolReplay } from '@forage/agent-contracts'
 
 /** Forage's private tool boundary. Extensions never receive a durable Harness. */
 export type ToolDefinition<P extends TSchema = TSchema> = Tool<P> & {
   label: string
-  replay?: 'safe' | 'unsafe'
+  /** Recovery policy for an interrupted call. Undeclared tools are treated as `unsafe`. */
+  replay?: RuntimeToolReplay
+  /** `mcp` tools have opaque names, so activity reports their label instead. */
+  origin?: RuntimeToolOrigin
   execute(callId: string, input: Static<P>, signal?: AbortSignal, onUpdate?: unknown, context?: unknown): Promise<{
     content: ToolResultMessage['content']
     details?: unknown

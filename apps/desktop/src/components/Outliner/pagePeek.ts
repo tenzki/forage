@@ -1,6 +1,6 @@
 // Trusted main owns leases; remote native pages never choose a label or resource.
-import { invoke, isTauri } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { invoke, isTauri } from '../../native/invoke'
+import { listen } from '../../native/events'
 export interface PageBounds {
   x: number; y: number; width: number; height: number
   clipX: number; clipY: number; clipWidth: number; clipHeight: number

@@ -8,7 +8,8 @@ import {
   extensionInstallationIdSchema,
   extensionSecretReferenceSchema,
   type ExtensionConfiguration,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
+import { isNodeError, normalizePath } from './paths'
 
 export const FORAGE_CONFIGURATION_DIRECTORY = '.forage'
 export const FORAGE_CONFIGURATION_FILE = 'settings.json'
@@ -66,7 +67,7 @@ export async function canonicalizeExtensionDirectory(
     const canonical = await realpath(resolved)
     const metadata = await stat(canonical)
     if (!metadata.isDirectory()) throw new Error('source is not a directory')
-    return normalizeAbsolutePath(canonical)
+    return normalizePath(canonical)
   } catch {
     throw new ExtensionConfigurationError(
       'invalid_source',
@@ -188,10 +189,6 @@ function emptyConfiguration(): ExtensionConfiguration {
   return { version: 1, revision: 0, sources: [] }
 }
 
-function normalizeAbsolutePath(value: string): string {
-  return value.split(path.sep).join('/')
-}
-
 async function serializeMutation<T>(key: string, operation: () => Promise<T>): Promise<T> {
   const previous = mutationQueues.get(key) ?? Promise.resolve()
   let release: (() => void) | undefined
@@ -219,8 +216,4 @@ async function syncDirectory(directory: string): Promise<void> {
   } catch {
     // The rename is still atomic on platforms that do not permit directory fsync.
   }
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error
 }

@@ -7,19 +7,15 @@ import { PostgresProviderCredentialStore } from './postgresCredentialStore.js'
 import { ServerCredentialService } from './credentialService.js'
 import { BoundedPublicReader, createServerToolRegistry, DuckDuckGoSearchProvider } from './serverTools.js'
 import { SupadataTranscriptProvider } from './transcript.js'
-import { OpenAIResponsesDispatcherClassifier, OpenAIResponsesModelAdapter } from './serverModel.js'
 import { PiDispatcherClassifier } from './piDispatcher.js'
-import { ServerAgentRunner, ServerAgentWorker } from './serverRunner.js'
+import { ServerAgentRunner, ServerAgentWorker, classifyRunFailure } from './serverRunner.js'
+import { CaptureClassifier } from './services/captureClassifier.js'
 import { OpenAIImageAssetGenerator } from './imageGeneration.js'
 import { PostgresOutlineChangeNotifier } from './outlineStream.js'
 import { loadBackendMcp } from './mcp.js'
 
 const config = loadServerConfig(process.env)
-const discoveredMcp = await loadBackendMcp(process.env.FORAGE_MCP_CONFIG)
-const mcp = config.agent.engine === 'pi' ? discoveredMcp : {
-  connections: [],
-  inventory: discoveredMcp.inventory.map((connection) => ({ ...connection, enabled: false, error: 'MCP tools require the Pi agent engine.' })),
-}
+const mcp = await loadBackendMcp(process.env.FORAGE_MCP_CONFIG)
 const mcpToolIds = mcp.inventory.filter((connection) => connection.enabled && !connection.error).flatMap((connection) => connection.tools.map((tool) => tool.id))
 const pool = new Pool({ connectionString: config.databaseUrl, max: 10 })
 const credentialService = new ServerCredentialService(new PostgresProviderCredentialStore(pool), {
@@ -42,12 +38,6 @@ const repository = new PostgresServerRepository(pool, {
   instanceId: config.instanceId, supportedAgentToolIds: [...tools.map((tool) => tool.id), ...mcpToolIds],
   mcpInventory: mcp.inventory,
   agentMaxAttempts: config.agent.worker.maxAttempts,
-  dispatcherForAgent: async ({ ownerId, outlineId, agent }) => {
-    if (!agent.credentialRef) return undefined
-    const credential = await credentialService.resolve(agent.credentialRef, ownerId, outlineId)
-    return config.agent.engine === 'pi' ? new PiDispatcherClassifier(credential, agent.modelId) : new OpenAIResponsesDispatcherClassifier({ credential, modelId: agent.modelId })
-  },
-  onAutomationError: (error) => app.log.error({ error }, 'Inbox automation dispatcher failed; the capture was kept'),
 })
 await repository.reconcileNoteProjections()
 const outlineChangeNotifier = new PostgresOutlineChangeNotifier(
@@ -61,7 +51,6 @@ const app = buildServer({
   supportedAgentToolIds: [...tools.map((tool) => tool.id), ...mcpToolIds],
   mcpInventory: mcp.inventory,
   agentMaxAttempts: config.agent.worker.maxAttempts,
-  agentEngine: config.agent.engine,
   conversationBudgetBytes: config.agent.conversations.maxBytes,
   assetStorage,
   logger: {
@@ -88,11 +77,26 @@ const runner = new ServerAgentRunner({
   workerId,
   leaseMs: config.agent.worker.leaseSeconds * 1_000,
   maxBackoffMs: config.agent.worker.maxBackoffSeconds * 1_000,
-  engine: config.agent.engine,
-  modelFactory: (credential, run) => new OpenAIResponsesModelAdapter({ credential, modelId: run.input.agent.modelId }),
+})
+// Captures only record a classification job; this worker-side service calls the dispatcher model.
+const classifier = new CaptureClassifier({
+  store: repository.agentStore, workerId, classifyFailure: classifyRunFailure,
+  supportedAgentToolIds: [...tools.map((tool) => tool.id), ...mcpToolIds],
+  mcpInventory: mcp.inventory,
+  agentMaxAttempts: config.agent.worker.maxAttempts,
+  maxBackoffMs: config.agent.worker.maxBackoffSeconds * 1_000,
+  dispatcherForAgent: async ({ ownerId, outlineId, agent }) => {
+    if (!agent.credentialRef) return undefined
+    const credential = await credentialService.resolve(agent.credentialRef, ownerId, outlineId)
+    return new PiDispatcherClassifier(credential, agent.modelId)
+  },
+  onError: (error, job) => app.log.error(
+    { error, classificationId: job.id, noteId: job.noteId, attempt: job.attemptCount },
+    'Inbox capture classification failed; the capture was kept',
+  ),
 })
 const worker = new ServerAgentWorker({
-  store: repository.agentStore, runner, workerId,
+  store: repository.agentStore, runner, classifier, workerId,
   concurrency: config.agent.worker.concurrency, pollMs: config.agent.worker.pollMs,
   leaseMs: config.agent.worker.leaseSeconds * 1_000,
   onError: (error, run) => app.log.error({ error, runId: run.id }, 'Agent run did not settle; its lease will expire'),

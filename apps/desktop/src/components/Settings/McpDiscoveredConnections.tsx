@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { McpCandidate, McpConnection } from '@forage/agent-runtime'
+import type { McpCandidate, McpConnection } from '@forage/agent-contracts'
 import { useMcpStore } from '../../store/mcpStore'
 import { Button } from '../ui/Button'
 import { Field, Input } from '../ui/Field'

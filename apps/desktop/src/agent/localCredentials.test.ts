@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CodexOAuthCredential } from './codexAuth'
-import type { ExtensionConfiguration } from '@forage/agent-runtime'
+import type { ExtensionConfiguration } from '@forage/agent-contracts'
 import {
   LOCAL_CODEX_CREDENTIAL_ID,
   LOCAL_OPENAI_CREDENTIAL_ID,

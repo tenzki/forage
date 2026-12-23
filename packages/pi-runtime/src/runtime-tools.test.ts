@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { RuntimeTool } from '@forage/agent-runtime'
+import type { RuntimeTool } from '@forage/agent-contracts'
 import { adaptRuntimeTool } from './runtime-tools'
 import { VerifiedSources } from './sources'
 
 function tool(execute: RuntimeTool['execute']): RuntimeTool {
-  return { id: 'web_read', name: 'Web read', description: 'Reads a public page.', execute }
+  return { id: 'web_read', name: 'Web read', description: 'Reads a public page.', replay: 'safe', origin: 'builtin', execute }
 }
 
 async function run(runtimeTool: RuntimeTool, sources = new VerifiedSources(), args: Record<string, unknown> = {}) {
@@ -18,6 +18,15 @@ describe('RuntimeTool adapter', () => {
     const inputSchema = { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false }
     const adapted = adaptRuntimeTool({ ...tool(async () => 'ok'), inputSchema }, new VerifiedSources())
     expect(adapted.parameters).toEqual(inputSchema)
+  })
+  it('takes replay safety and origin from the declaration, never from the tool name', () => {
+    const declare = (id: string, replay: RuntimeTool['replay'], origin: RuntimeTool['origin']) =>
+      adaptRuntimeTool({ ...tool(async () => 'ok'), id, replay, origin }, new VerifiedSources())
+    // Names that used to be on the built-in safe list are unsafe when declared so, and the reverse.
+    expect(declare('web_read', 'unsafe', 'builtin')).toMatchObject({ replay: 'unsafe', origin: 'builtin' })
+    expect(declare('http_write', 'safe', 'builtin')).toMatchObject({ replay: 'safe', origin: 'builtin' })
+    expect(declare('plain_name', 'unsafe', 'mcp')).toMatchObject({ replay: 'unsafe', origin: 'mcp' })
+    expect(declare(`mcp_s_${'a'.repeat(48)}`, 'safe', 'builtin')).toMatchObject({ replay: 'safe', origin: 'builtin' })
   })
   it('exposes the tool under its runtime ID and passes the model arguments through', async () => {
     let received: Record<string, unknown> = {}

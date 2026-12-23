@@ -4,7 +4,7 @@ import { applyActivityEvent } from './activityCalls'
 import type { ServerAgentTransport } from './serverExecutor'
 import { ServerRunManager, type RememberedServerRun, type ServerRunMemory } from './serverRunManager'
 import { groupSkillCalls, skillCallThread } from './skillCalls'
-import type { ActivityCall } from '../components/Agent/ActivitySidebar'
+import type { ActivityCall } from './activity'
 
 type Detail = Awaited<ReturnType<ServerAgentTransport['run']>>
 

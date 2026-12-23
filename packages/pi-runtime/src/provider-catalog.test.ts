@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MODEL_PROVIDERS, computeProfileSchema, providerCapabilitiesSchema } from '@forage/agent-runtime'
+import { MODEL_PROVIDERS, computeProfileSchema, providerCapabilitiesSchema } from '@forage/agent-contracts'
 import { getProviderCapabilities, getProviderModels } from './provider-catalog'
 import { createAuthenticatedModelRuntime, resolveModel } from './runtime-auth'
 

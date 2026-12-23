@@ -7,7 +7,7 @@ import {
 import {
   MCP_OAUTH_TIMEOUT_MS, mcpOAuthCredentialSchema, mcpServerConfigSchema,
   type McpOAuthCredential, type McpOAuthProgress, type McpConnection, type McpServerConfig,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { discoverMcp } from './index'
 import { validateOAuthBrowserDestination, oauthFetch } from './oauthFetch'
 

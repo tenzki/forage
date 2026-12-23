@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ExtensionJsonObject, ExtensionSkillConfigurationForm as Form } from '@forage/agent-runtime'
+import type { ExtensionJsonObject, ExtensionSkillConfigurationForm as Form } from '@forage/agent-contracts'
 import {
   configurationWithDefaults,
   configurationWithoutUndeclaredFields,

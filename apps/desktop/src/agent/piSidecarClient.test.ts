@@ -13,7 +13,6 @@ let stderrHandler: ((value: string) => void) | undefined
 
 vi.mock('@tauri-apps/api/path', () => ({
   appDataDir: vi.fn(async () => '/tmp/ai-chat'),
-  resolveResource: vi.fn(async (resource: string) => `/resources/${resource}`),
 }))
 
 vi.mock('@tauri-apps/plugin-shell', () => ({
@@ -36,6 +35,7 @@ vi.mock('@tauri-apps/plugin-shell', () => ({
 vi.mock('./mcpOAuthClient', () => ({ resolveMcpAccessToken: resolveToken, markMcpSignInRequired: markRequired }))
 
 import { PiSidecarClient } from './piSidecarClient'
+import { clearBackgroundErrors, recentBackgroundErrors } from '../lib/errors'
 
 beforeEach(() => {
   startupEvent.value = { type: 'process_error', error: 'Missing AI_CHAT_API_KEY' }
@@ -115,6 +115,27 @@ describe('Pi Durable startup', () => {
     await client.stop()
   })
 
+  it('drops and reports an unknown event, and fails the run on a malformed known one', async () => {
+    startupEvent.value = { type: 'ready' }
+    clearBackgroundErrors()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const client = new PiSidecarClient()
+    await client.start({ provider: 'openai', modelId: 'gpt-test', apiKey: 'test-key', accountId: '' })
+    const seen: string[] = []
+    client.onEvent((event) => seen.push(event.type))
+
+    stdoutHandler?.(`${JSON.stringify({ type: 'future_event', value: 1 })}\n`)
+    stdoutHandler?.(`${JSON.stringify({ type: 'agent_settled', outcome: 'text', text: 'ok' })}\n`)
+    expect(seen).toEqual(['agent_settled'])
+    expect(recentBackgroundErrors()).toMatchObject([{ source: 'pi-sidecar', message: 'Dropped an unknown sidecar event: future_event' }])
+
+    stdoutHandler?.(`${JSON.stringify({ type: 'tool_execution_start', toolName: 'Not A Tool', args: {} })}\n`)
+    expect(seen).toEqual(['agent_settled', 'process_error'])
+    expect(childKill).toHaveBeenCalled()
+    await client.stop()
+    vi.restoreAllMocks()
+  })
+
   it('passes OAuth expiry to the sidecar environment', async () => {
     startupEvent.value = { type: 'ready' }
     const client = new PiSidecarClient()
@@ -127,8 +148,8 @@ describe('Pi Durable startup', () => {
     })
 
     expect(createCommand).toHaveBeenCalledWith(
-      'node-sidecar',
-      ['/resources/resources/pi/sidecar/dist/index.mjs'],
+      'node-sidecar-index',
+      [],
       expect.objectContaining({
         env: expect.objectContaining({ AI_CHAT_OAUTH_EXPIRES: '2000000000000' }),
       }),

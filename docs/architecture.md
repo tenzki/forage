@@ -43,7 +43,7 @@ Bullet indexes are cached by immutable document identity and view decorations by
 
 The horizontal shell has independent vertical scrollers, a 360px default minimum (one pane fits a narrower viewport), adjacent pointer/keyboard resizing, explicit focus reveal, 48px headers with overflow actions, and independent 56px sidebar rails. `workspace/paneCommands.json` supplies menu/help/tooltip and TypeScript/Rust bindings. The App dispatcher respects form/menu/modal/IME input ownership, protects the final outline on Close, and consumes handled keys before editor shortcuts. The macOS event monitor forwards one source-addressed command from the native responder tree; Page input checks run in native WebKit without granting remote pages an application bridge. Native/main focus changes use trusted bounded commands. Web panes remain mounted across focus and application-view changes. Each owns Reader requests, mode, history, errors, snapshots and an opaque native `PageLease`; live navigation updates its workspace location so Split copies the current page and original source. Clip/Summarize resolve the canonical document and original stable source, with explicit unavailable-destination feedback after deletion.
 
-`page_peek.rs` maintains the main window's native resource registry with unique labels, addressed events, navigation generations and monotonic presentation sequences. Unknown/closed IDs fail without touching another resource. macOS places each full-width WKWebView inside a clipping NSView showing only the pane/strip intersection, preserving responsive layout in partially visible panes. A shared invalidation scheduler coalesces scroll, resize, native scale notifications, layout transitions and overlay changes. Offscreen panes, secondary views, menus and dialogs hide native surfaces while retaining browsing identity; closing releases the view, listener and snapshot URLs. Remote pages remain outside the trusted main-webview command guard and local-only plugin capabilities, with HTTP(S) navigation validation and external mail/browser escape. Unsupported native clipping and viewer failures offer scoped Reader/browser recovery.
+`page/peek.rs` maintains the main window's native resource registry with unique labels, addressed events, navigation generations and monotonic presentation sequences. Unknown/closed IDs fail without touching another resource. macOS places each full-width WKWebView inside a clipping NSView showing only the pane/strip intersection, preserving responsive layout in partially visible panes. A shared invalidation scheduler coalesces scroll, resize, native scale notifications, layout transitions and overlay changes. Offscreen panes, secondary views, menus and dialogs hide native surfaces while retaining browsing identity; closing releases the view, listener and snapshot URLs. Remote pages remain outside the trusted main-webview command guard and local-only plugin capabilities, with HTTP(S) navigation validation and external mail/browser escape. Unsupported native clipping and viewer failures offer scoped Reader/browser recovery.
 
 Responsibilities are divided by capability:
 
@@ -110,7 +110,7 @@ The desktop supports two execution locations behind shared run and result contra
 
 Both paths return validated structured outline nodes. Server output is persisted before placement and enters the outline as one atomic `agent.result_committed` event. A missing or trashed target produces `completed_unplaced`; the intact stored output can later be placed exactly once under another live node. There is no parallel agent-owned outline, and the editor remains available while runs and synchronization continue.
 
-Connection Settings manages environment-owned accounts and an explicit provider/model/credential default. Local settings contain metadata and references only; API keys remain in native SQLite. Server edits use authenticated native transport and encrypted server credentials. Provider/model resolution is exact, the Pi runtime disables ambient authentication for non-admitted providers, and new admissions snapshot compute without rewriting portable agents or existing runs. Readiness advertises supported providers/models; the legacy engine advertises only OpenAI/ChatGPT. See [provider connections](provider-connections.md) for validation, account management, and compatibility limits.
+Connection Settings manages environment-owned accounts and an explicit provider/model/credential default. Local settings contain metadata and references only; API keys remain in native SQLite. Server edits use authenticated native transport and encrypted server credentials. Provider/model resolution is exact, the Pi runtime disables ambient authentication for non-admitted providers, and new admissions snapshot compute without rewriting portable agents or existing runs. Readiness advertises supported providers/models. See [provider connections](provider-connections.md) for validation, account management, and compatibility limits.
 
 ### Call conversations
 
@@ -137,7 +137,7 @@ The credential-free management sidecar owns `~/.forage/settings.json`, drop-ins 
 
 The desktop sidecar resource bundle also contains independent built sources for Image Generation, Text Stats, and System One. Each source includes its manifest and its own entry/chunks, so source-integrity checks do not reach outside that source. Setup reads static choice metadata without importing code; explicit native preview and registration resolve the bundled source and use the ordinary extension management boundary. Selection and registration do not confer trust, activation, or tool grants.
 
-At local admission, the desktop captures a catalog/configuration/source digest snapshot and explicit tool ownership. The run sidecar verifies it before import, leases managed revisions for the run, and applies the same effective allowlist to built-in, custom HTTP, and extension tools. Pi remains a replaceable internal agent-loop adapter behind this native boundary. Enabled extensions are trusted Node.js code with the user's process permissions; the host and process separation are not an OS sandbox. Extension installations, settings, secrets, and snapshots remain device-local, and server execution never falls back to them.
+At local admission, the desktop captures a catalog/configuration/source digest snapshot and explicit tool ownership. The run sidecar verifies it, leases managed revisions for the run, and applies the same effective allowlist to built-in, custom HTTP, and extension tools. Extension tools and run hooks execute in a separate worker process per installation that never holds the model credential. Pi remains a replaceable internal agent-loop adapter behind this native boundary. Enabled extensions are trusted Node.js code with the user's process permissions; the host and process separation are not an OS sandbox. Extension installations, settings, secrets, and snapshots remain device-local, and server execution never falls back to them.
 
 Local image generation is provided by the explicitly enabled Image Generation extension, using its own API key or local Codex login. Core accepts bounded raster tool results and owns their image IDs and normal asset placement; it has no local image-provider adapter. Existing saved images remain readable without the extension. The server retains its separate image capability. See [ADR-0022](ADRs/ADR-0022-image-generation-extension.md).
 
@@ -165,6 +165,20 @@ The server Notes API accepts bounded plain-text capture commands and determinist
 
 Generated raster images are stored outside the event payload as content-addressed bytes. Events and ProseMirror nodes carry verified SHA-256 references, keeping synchronization and replay independent from large binary payloads.
 
+## Boundary contracts
+
+Three rules hold at every seam between the webview, the native layer, the sidecars and the server.
+
+**Errors carry codes.** The server maps every failure through one `DomainError` table; native commands fail with `CommandError { code, message, serverCode? }`; the desktop calls native commands only through `apps/desktop/src/native/invoke.ts` and branches with `hasErrorCode`. Server codes are one union in `packages/protocol/src/errors.ts`. Message text is for display and is never matched (ADR-0027).
+
+**Native startup fixes the sidecar paths.** The local main webview selects one of five named Node commands. Rust resolves the bundled directory and registers fixed script arguments in `src-tauri/src/sidecar.rs`. Missing files and symlink redirects receive no grant. The static shell configuration covers only version probes, stdin and termination. The native command handler separately checks the calling webview before dispatch.
+
+**Sidecar messages are parsed, not cast.** `packages/protocol/src/sidecar.ts` defines the run payload, commands and events for the run sidecar, and both sides import it. Malformed input is rejected; an event type the desktop does not know is dropped and recorded. All five sidecar clients share the `SidecarProcess` transport in `apps/desktop/src/native/sidecarProcess.ts` for spawning, line framing and size limits (ADR-0028).
+
+**Dependency direction is tested.** `apps/desktop/src/importDirection.test.ts` declares the desktop layer order and fails on an upward import or on a `@tauri-apps/*` import outside `apps/desktop/src/native/`. Its two to-fix lists name the remaining exceptions and may only shrink. The isomorphic packages (`document`, `domain`, `protocol`, the contracts package) typecheck themselves without DOM or Node.js types, so a Node.js built-in cannot enter code the webview loads.
+
+Schema changes are tracked on both stores: PostgreSQL records applied migrations and their checksums in `schema_migrations`, and SQLite uses `PRAGMA user_version`. Each applies a migration once and refuses a database it does not understand. Inbox captures that need a dispatcher model are classified by a queued job, not in the request (ADR-0029).
+
 ## Governing decisions
 
 - [ADR-0002: Use One ProseMirror Document for the Outline](ADRs/ADR-0002-single-prosemirror-outline.md)
@@ -182,5 +196,8 @@ Generated raster images are stored outside the event payload as content-addresse
 - [ADR-0020: Keep Agent Runs Concurrent and Commit Results Atomically](ADRs/ADR-0020-concurrent-agents-and-atomic-results.md)
 - [ADR-0021: Allow Explicitly Trusted Local Code Through a Forage Extension Contract](ADRs/ADR-0021-trusted-local-forage-extensions.md)
 - [ADR-0022: Run the Pi Agent Loop Wherever Agents Execute and Persist Call Conversations There](ADRs/ADR-0022-pi-agent-loop-in-both-environments.md)
+- [ADR-0027: Coded Errors at Every Boundary](ADRs/ADR-0027-coded-boundary-errors.md)
+- [ADR-0028: One Schema and One Transport for Sidecar IPC](ADRs/ADR-0028-sidecar-ipc-contract.md)
+- [ADR-0029: Classify Inbox Captures in a Queued Job](ADRs/ADR-0029-queued-capture-classification.md)
 
 For server setup, security, and operational limits, see [Optional Server Backend](server-backend.md).

@@ -1,6 +1,7 @@
 import { EditorState, Plugin, type Transaction } from '@tiptap/pm/state'
 import { Mapping } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
+import { excludeFromHistory, projectionMeta, PROTOTYPE_FORWARDED_META_KEYS } from '../transactionMeta'
 
 interface Pane {
   view: EditorView
@@ -112,8 +113,7 @@ export class DocumentCoordinator {
     root.setSelection(input.selection.map(root.doc, inputToCanonical))
     if (input.storedMarksSet) root.setStoredMarks(input.storedMarks)
     // Preserve event/compensation metadata without forwarding scroll requests.
-    for (const key of ['forageCompensation', 'forageDomainMutation', 'forageRemote',
-      'addToHistory', 'preventUpdate', 'composition', 'uiEvent', 'paste']) {
+    for (const key of PROTOTYPE_FORWARDED_META_KEYS) {
       const value: unknown = input.getMeta(key)
       if (value !== undefined) root.setMeta(key, value)
     }
@@ -145,7 +145,7 @@ export class DocumentCoordinator {
       for (const step of this.batches[revision] ?? []) tr.step(step)
     }
     if (selection) tr.setSelection(selection.getBookmark().resolve(tr.doc))
-    tr.setMeta('addToHistory', false).setMeta('forageProjection', true)
+    projectionMeta.set(excludeFromHistory(tr), true)
     pane.view.updateState(pane.view.state.apply(tr))
     pane.revision = this.revision
   }

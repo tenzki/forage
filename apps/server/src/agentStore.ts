@@ -1,7 +1,6 @@
 import { JournalStorage, type JournalCommit, type Storage } from '@forage/pi-runtime'
 import {
   activityEventSchema,
-  hasMcpTools,
   portableAgentConfigurationSchema,
   supportedAgentConfigurationSchema,
   computeProfileSchema,
@@ -15,20 +14,15 @@ import {
   type RunInput,
   type RunStatus,
   type StructuredResult,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { automationPolicySetSchema, type AutomationPolicySet } from '@forage/protocol'
 
-export class AgentStoreError extends Error {
-  constructor(
-    public readonly code:
-      | 'conflict' | 'not_found' | 'lease_lost' | 'invalid_state'
-      | 'call_busy' | 'conversation_too_large' | 'conversation_unavailable',
-    message: string,
-  ) {
-    super(message)
-    this.name = 'AgentStoreError'
-  }
-}
+import { randomUUID } from 'node:crypto'
+import { AgentStoreError, DomainError } from './errors.js'
+import { RETRYABLE_RUN_STATUSES, resolveMaxAttempts } from './domain/admission.js'
+import type { AutomationContext } from './domain/automation.js'
+
+export { AgentStoreError }
 
 export interface PublishedConfiguration { configuration: PortableAgentConfiguration; publishedAt: string }
 export interface PublishedComputeProfile { profile: ComputeProfile; updatedAt: string }
@@ -92,20 +86,71 @@ export interface AdmitRunInput {
   conversationBudgetBytes?: number
 }
 
+/** A capture waiting for a dispatcher model to choose its skills. */
+export interface CaptureClassificationJob {
+  id: string
+  ownerId: string
+  outlineId: string
+  noteId: string
+  capture: { text: string; source?: Record<string, string> }
+  /** The automation policy revision the capture matched. */
+  policyRevision: number
+  /** The outline revision the capture produced. */
+  baseRevision: number
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  attemptCount: number
+  maxAttempts: number
+  availableAt: string
+  leaseOwner: string | null
+  leaseExpiresAt: string | null
+  errorCode: string | null
+  errorDetail: string | null
+}
+
+export type NewClassificationJob = Pick<
+  CaptureClassificationJob, 'ownerId' | 'outlineId' | 'noteId' | 'capture' | 'policyRevision' | 'baseRevision' | 'maxAttempts'
+>
+
+/** Classification jobs get this many attempts unless the caller says otherwise. */
+export const DEFAULT_CLASSIFICATION_ATTEMPTS = 3
+
+/** The run list pages on admission time with the run identifier as tie-breaker. */
+export function encodeRunCursor(run: Pick<AgentRunRecord, 'admittedAt' | 'id'>): string {
+  return `${run.admittedAt}|${run.id}`
+}
+
+export function decodeRunCursor(cursor: string): { admittedAt: string; id: string | null } {
+  const separator = cursor.indexOf('|')
+  const admittedAt = separator < 0 ? cursor : cursor.slice(0, separator)
+  const time = Date.parse(admittedAt)
+  if (Number.isNaN(time)) throw new DomainError('invalid_request', 'The run list cursor is invalid.')
+  return { admittedAt: new Date(time).toISOString(), id: separator < 0 ? null : cursor.slice(separator + 1) }
+}
+
 export interface DurableExecutionStore { storage: Storage; assertOwnership: () => Promise<void> }
 
 export interface AgentStore {
   openDurableExecution(runId: string, workerId: string): Promise<DurableExecutionStore>
   currentConfiguration(outlineId: string): Promise<PublishedConfiguration | null>
-  publishConfiguration(outlineId: string, baseRevision: number, configuration: SupportedAgentConfiguration, publishedBy?: string): Promise<PublishedConfiguration>
+  /**
+   * Publish a configuration revision. `initialComputeProfile` is published in the same
+   * transaction when the outline has no compute profile yet; if either write fails, neither lands.
+   */
+  publishConfiguration(
+    outlineId: string, baseRevision: number, configuration: SupportedAgentConfiguration, publishedBy?: string,
+    options?: { initialComputeProfile?: ComputeProfile },
+  ): Promise<PublishedConfiguration>
+  /** The published configuration, policies and compute profile automation needs, or null when any is missing. */
+  automationContext(outlineId: string): Promise<AutomationContext | null>
   currentComputeProfile(outlineId: string): Promise<PublishedComputeProfile | null>
   publishComputeProfile(outlineId: string, baseRevision: number, profile: ComputeProfile, publishedBy?: string): Promise<PublishedComputeProfile>
   currentAutomation(outlineId: string): Promise<PublishedAutomation | null>
   publishAutomation(outlineId: string, baseRevision: number, policies: AutomationPolicySet, publishedBy?: string): Promise<PublishedAutomation>
   admitRun(admission: AdmitRunInput): Promise<AgentRunRecord>
   getRun(outlineId: string, runId: string): Promise<AgentRunRecord | null>
-  listRuns(outlineId: string, limit: number, before?: string, status?: RunStatus): Promise<AgentRunRecord[]>
-  activity(runId: string, afterSequence: number, limit: number): Promise<{ events: ActivityEvent[]; status: RunStatus }>
+  /** Newest first. `cursor` is a value from `encodeRunCursor`; a bare timestamp is still accepted. */
+  listRuns(outlineId: string, limit: number, cursor?: string, status?: RunStatus): Promise<AgentRunRecord[]>
+  activity(outlineId: string, runId: string, afterSequence: number, limit: number): Promise<{ events: ActivityEvent[]; status: RunStatus }>
   appendActivity(runId: string, event: ActivityEvent): Promise<ActivityEvent>
   claimNext(workerId: string, now: Date, leaseMs: number): Promise<AgentRunRecord | null>
   renewLease(runId: string, workerId: string, now: Date, leaseMs: number): Promise<{ owned: boolean; cancelRequested: boolean }>
@@ -115,14 +160,28 @@ export interface AgentStore {
   /** Settle a placed run; a call's turn entries are stored in the same transaction. */
   complete(runId: string, workerId: string, resultIdentity: string, result: AgentRunResult, turn?: CallTurnEntries): Promise<AgentRunResult>
   persistOutput(runId: string, workerId: string, resultIdentity: string, result: StructuredResult): Promise<void>
-  output(runId: string): Promise<{ resultIdentity: string; result: StructuredResult } | null>
+  output(outlineId: string, runId: string): Promise<{ resultIdentity: string; result: StructuredResult } | null>
   completeUnplaced(runId: string, workerId: string, reason: string, turn?: CallTurnEntries): Promise<void>
   /** Settle a reply that answered inline: store the answer, never placed, and the turn's entries. */
   completeAnswer(runId: string, workerId: string, answer: LocalAnswerResult, turn: CallTurnEntries): Promise<void>
   placeOutput(outlineId: string, runId: string, resultIdentity: string, result: AgentRunResult): Promise<AgentRunResult>
+  /**
+   * Admit a retry of a stopped run, owned by the previous run's owner. Retries of one run
+   * serialize; while a retry of it is unfinished, that retry is returned instead of a second one.
+   */
   retry(outlineId: string, runId: string, input: RunInput, maxAttempts: number): Promise<AgentRunRecord>
   /** The stored entries of a call's turns before `beforeTurn`, in order; empty when any turn is missing. */
-  conversationEntries(callId: string, beforeTurn: number): Promise<unknown[]>
+  conversationEntries(outlineId: string, callId: string, beforeTurn: number): Promise<unknown[]>
+  /** Record a capture for classification; a second job for the same note is ignored. */
+  enqueueClassification(job: NewClassificationJob): Promise<void>
+  classification(outlineId: string, noteId: string): Promise<CaptureClassificationJob | null>
+  claimNextClassification(workerId: string, now: Date, leaseMs: number): Promise<CaptureClassificationJob | null>
+  /** Admit the selected runs, each once per trigger identity, and finish the job in one transaction. */
+  completeClassification(jobId: string, workerId: string, admissions: AdmitRunInput[]): Promise<AgentRunRecord[]>
+  /** Requeue the job with a delay while attempts remain; otherwise end it as failed with the reason. */
+  failClassification(
+    jobId: string, workerId: string, failure: { code: string; detail: string; retryable: boolean }, now: Date, backoffMs: number,
+  ): Promise<CaptureClassificationJob>
   latestCallVersion(outlineId: string, callId: string, beforeTurn: number): Promise<CallVersion | null>
   /**
    * Delete finished runs with their activity, outputs and transcripts. A call is
@@ -183,15 +242,40 @@ export class InMemoryAgentStore implements AgentStore {
     return cloneOrNull(this.configurations.get(outlineId))
   }
 
-  async publishConfiguration(outlineId: string, baseRevision: number, raw: SupportedAgentConfiguration): Promise<PublishedConfiguration> {
+  async publishConfiguration(
+    outlineId: string, baseRevision: number, raw: SupportedAgentConfiguration, _publishedBy?: string,
+    options: { initialComputeProfile?: ComputeProfile } = {},
+  ): Promise<PublishedConfiguration> {
     const configuration = normalizeConfiguration(raw)
     const current = this.configurations.get(outlineId)
     if ((current?.configuration.revision ?? 0) !== baseRevision || configuration.revision !== baseRevision + 1) {
       throw new AgentStoreError('conflict', 'Agent configuration revision conflict.')
     }
+    // Validate the compute profile before either write so a failure leaves neither published.
+    const compute = options.initialComputeProfile && !this.computeProfiles.has(outlineId)
+      ? this.validatedComputeProfile(outlineId, 0, options.initialComputeProfile)
+      : null
     const published = { configuration, publishedAt: new Date().toISOString() }
     this.configurations.set(outlineId, published)
+    if (compute) this.computeProfiles.set(outlineId, { profile: compute, updatedAt: published.publishedAt })
     return structuredClone(published)
+  }
+
+  async automationContext(outlineId: string): Promise<AutomationContext | null> {
+    const configuration = this.configurations.get(outlineId)
+    const automation = this.automations.get(outlineId)
+    const compute = this.computeProfiles.get(outlineId)
+    if (!configuration || !automation || !compute) return null
+    return structuredClone({ configuration: configuration.configuration, policies: automation.policies, compute: compute.profile })
+  }
+
+  private validatedComputeProfile(outlineId: string, baseRevision: number, raw: ComputeProfile): ComputeProfile {
+    const profile = computeProfileSchema.parse(structuredClone(raw))
+    const current = this.computeProfiles.get(outlineId)
+    if ((current?.profile.revision ?? 0) !== baseRevision || profile.revision !== baseRevision + 1) {
+      throw new AgentStoreError('conflict', 'Compute profile revision conflict.')
+    }
+    return profile
   }
 
   async currentComputeProfile(outlineId: string): Promise<PublishedComputeProfile | null> {
@@ -199,11 +283,7 @@ export class InMemoryAgentStore implements AgentStore {
   }
 
   async publishComputeProfile(outlineId: string, baseRevision: number, raw: ComputeProfile): Promise<PublishedComputeProfile> {
-    const profile = computeProfileSchema.parse(structuredClone(raw))
-    const current = this.computeProfiles.get(outlineId)
-    if ((current?.profile.revision ?? 0) !== baseRevision || profile.revision !== baseRevision + 1) {
-      throw new AgentStoreError('conflict', 'Compute profile revision conflict.')
-    }
+    const profile = this.validatedComputeProfile(outlineId, baseRevision, raw)
     const published = { profile, updatedAt: new Date().toISOString() }
     this.computeProfiles.set(outlineId, published)
     return structuredClone(published)
@@ -244,7 +324,7 @@ export class InMemoryAgentStore implements AgentStore {
       triggerIdentity: admission.triggerIdentity, input,
       skillId: input.skill.id, policyId: admission.policyId ?? null,
       configurationRevision: input.configurationRevision, credentialReference: input.credentialRef,
-      status: 'queued', attemptCount: 0, maxAttempts: hasMcpTools(input.effectiveToolIds) && input.runtime !== 'pi-durable' ? 1 : Math.max(1, Math.min(admission.maxAttempts, 20)),
+      status: 'queued', attemptCount: 0, maxAttempts: resolveMaxAttempts(input, admission.maxAttempts),
       availableAt: now, leaseOwner: null, leaseExpiresAt: null, cancelRequestedAt: null,
       errorCode: null, retryOfRunId: admission.retryOfRunId ?? null,
       invocationId: admission.invocationId ?? null, intentHash: admission.intentHash ?? null,
@@ -262,16 +342,21 @@ export class InMemoryAgentStore implements AgentStore {
     return run?.outlineId === outlineId ? this.publicRun(run) : null
   }
 
-  async listRuns(outlineId: string, limit: number, before?: string, status?: RunStatus): Promise<AgentRunRecord[]> {
+  async listRuns(outlineId: string, limit: number, cursor?: string, status?: RunStatus): Promise<AgentRunRecord[]> {
+    const before = cursor ? decodeRunCursor(cursor) : null
+    const isBefore = (run: StoredRun): boolean => !before
+      || run.admittedAt < before.admittedAt
+      || (before.id !== null && run.admittedAt === before.admittedAt && run.id < before.id)
     return [...this.runs.values()]
-      .filter((run) => run.outlineId === outlineId && (!status || run.status === status) && (!before || run.admittedAt < before))
+      .filter((run) => run.outlineId === outlineId && (!status || run.status === status) && isBefore(run))
       .sort((left, right) => right.admittedAt.localeCompare(left.admittedAt) || right.id.localeCompare(left.id))
       .slice(0, Math.max(1, Math.min(limit, 100)))
       .map((run) => this.publicRun(run))
   }
 
-  async activity(runId: string, afterSequence: number, limit: number): Promise<{ events: ActivityEvent[]; status: RunStatus }> {
-    const run = this.requireRun(runId)
+  async activity(outlineId: string, runId: string, afterSequence: number, limit: number): Promise<{ events: ActivityEvent[]; status: RunStatus }> {
+    const run = this.runs.get(runId)
+    if (!run || run.outlineId !== outlineId) throw new AgentStoreError('not_found', 'The requested resource is unavailable.')
     const events = (this.activities.get(runId) ?? []).filter((event) => event.sequence > afterSequence).slice(0, Math.max(1, Math.min(limit, 200)))
     return { events: structuredClone(events), status: run.status }
   }
@@ -379,7 +464,8 @@ export class InMemoryAgentStore implements AgentStore {
     this.outputs.set(runId, { resultIdentity, result: structuredClone(result) })
   }
 
-  async output(runId: string) {
+  async output(outlineId: string, runId: string) {
+    if (this.runs.get(runId)?.outlineId !== outlineId) return null
     return cloneOrNull(this.outputs.get(runId))
   }
 
@@ -400,12 +486,12 @@ export class InMemoryAgentStore implements AgentStore {
     this.terminal(run, 'completed', new Date().toISOString(), null)
   }
 
-  async conversationEntries(callId: string, beforeTurn: number): Promise<unknown[]> {
+  async conversationEntries(outlineId: string, callId: string, beforeTurn: number): Promise<unknown[]> {
     const turns = this.turns.get(callId)
     const entries: unknown[] = []
     for (let turn = 1; turn < beforeTurn; turn += 1) {
       const stored = turns?.get(turn)
-      if (!stored) return []
+      if (!stored || stored.outlineId !== outlineId) return []
       entries.push(...structuredClone(stored.entries))
     }
     return entries
@@ -466,13 +552,78 @@ export class InMemoryAgentStore implements AgentStore {
 
   async retry(outlineId: string, runId: string, input: RunInput, maxAttempts: number): Promise<AgentRunRecord> {
     const previous = this.requireOutlineRun(outlineId, runId)
-    if (!['failed', 'cancelled', 'interrupted'].includes(previous.status)) {
+    if (!(RETRYABLE_RUN_STATUSES as readonly string[]).includes(previous.status)) {
       throw new AgentStoreError('invalid_state', 'Only failed, cancelled, or interrupted runs can be retried.')
     }
+    const pending = [...this.runs.values()].find((run) => run.retryOfRunId === previous.id && !isTerminal(run.status))
+    if (pending) return this.publicRun(pending)
     return this.admitRun({
       input, trigger: previous.trigger, triggerIdentity: `retry:${previous.id}:${input.runId}`,
-      policyId: previous.policyId ?? undefined, maxAttempts, retryOfRunId: previous.id,
+      policyId: previous.policyId ?? undefined, maxAttempts, retryOfRunId: previous.id, ownerId: previous.ownerId,
     })
+  }
+
+  private readonly classifications = new Map<string, CaptureClassificationJob>()
+
+  async enqueueClassification(job: NewClassificationJob): Promise<void> {
+    if ([...this.classifications.values()].some((existing) => existing.outlineId === job.outlineId && existing.noteId === job.noteId)) return
+    const id = `classification_${randomUUID()}`
+    this.classifications.set(id, {
+      ...structuredClone(job), id, status: 'queued', attemptCount: 0,
+      maxAttempts: Math.max(1, Math.min(job.maxAttempts, 20)), availableAt: new Date().toISOString(),
+      leaseOwner: null, leaseExpiresAt: null, errorCode: null, errorDetail: null,
+    })
+  }
+
+  async classification(outlineId: string, noteId: string): Promise<CaptureClassificationJob | null> {
+    return cloneOrNull([...this.classifications.values()].find((job) => job.outlineId === outlineId && job.noteId === noteId))
+  }
+
+  async claimNextClassification(workerId: string, now: Date, leaseMs: number): Promise<CaptureClassificationJob | null> {
+    const nowIso = now.toISOString()
+    for (const job of this.classifications.values()) {
+      const expired = job.status === 'running' && job.leaseExpiresAt !== null && job.leaseExpiresAt <= nowIso
+      if (!expired && !(job.status === 'queued' && job.availableAt <= nowIso)) continue
+      if (job.attemptCount >= job.maxAttempts) {
+        Object.assign(job, { status: 'failed', errorCode: 'attempts_exhausted', leaseOwner: null, leaseExpiresAt: null })
+        continue
+      }
+      Object.assign(job, {
+        status: 'running', attemptCount: job.attemptCount + 1, leaseOwner: workerId,
+        leaseExpiresAt: new Date(now.getTime() + Math.max(1, leaseMs)).toISOString(),
+      })
+      return structuredClone(job)
+    }
+    return null
+  }
+
+  async completeClassification(jobId: string, workerId: string, admissions: AdmitRunInput[]): Promise<AgentRunRecord[]> {
+    const job = this.requireClassificationLease(jobId, workerId)
+    const runs: AgentRunRecord[] = []
+    for (const admission of admissions) runs.push(await this.admitRun(admission))
+    Object.assign(job, { status: 'completed', errorCode: null, errorDetail: null, leaseOwner: null, leaseExpiresAt: null })
+    return runs
+  }
+
+  async failClassification(
+    jobId: string, workerId: string, failure: { code: string; detail: string; retryable: boolean }, now: Date, backoffMs: number,
+  ): Promise<CaptureClassificationJob> {
+    const job = this.requireClassificationLease(jobId, workerId)
+    const retry = failure.retryable && job.attemptCount < job.maxAttempts
+    Object.assign(job, {
+      status: retry ? 'queued' : 'failed', errorCode: failure.code, errorDetail: failure.detail.slice(0, 2_000),
+      availableAt: new Date(now.getTime() + (retry ? Math.max(0, backoffMs) : 0)).toISOString(),
+      leaseOwner: null, leaseExpiresAt: null,
+    })
+    return structuredClone(job)
+  }
+
+  private requireClassificationLease(jobId: string, workerId: string): CaptureClassificationJob {
+    const job = this.classifications.get(jobId)
+    if (!job || job.status !== 'running' || job.leaseOwner !== workerId) {
+      throw new AgentStoreError('lease_lost', 'Worker no longer owns the classification lease.')
+    }
+    return job
   }
 
   private admitCallTurn(input: RunInput, budgetBytes = Number.POSITIVE_INFINITY): void {

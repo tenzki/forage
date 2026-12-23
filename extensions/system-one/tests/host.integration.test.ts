@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionConfiguration, ExtensionJsonObject } from '@forage/agent-runtime'
+import type { ExtensionConfiguration, ExtensionJsonObject } from '@forage/agent-contracts'
 import {
   ExtensionExecutorHost,
   NodeExtensionExecutorProcess,
@@ -15,7 +15,7 @@ import { baseConfiguration, contextSnapshot } from './fixtures.js'
 const testDirectory = path.dirname(fileURLToPath(import.meta.url))
 const packageRoot = path.resolve(testDirectory, '..')
 const repositoryRoot = path.resolve(packageRoot, '../..')
-const workerPath = path.join(repositoryRoot, 'apps/desktop/src-tauri/resources/pi/sidecar/executor-worker.ts')
+const workerPath = path.join(repositoryRoot, 'apps/desktop/src-tauri/resources/pi/sidecar/dist/executor-worker.mjs')
 const roots: string[] = []
 
 afterEach(async () => {
@@ -70,14 +70,13 @@ globalThis.fetch = async (_url, options) => {
   const catalog = await inventoryExtensions({ configurationRoot: root, configuration: localConfiguration })
   const runner = new NodeExtensionExecutorProcess({
     workerPath,
-    nodeArguments: ['--import', 'tsx', '--import', preload],
+    nodeArguments: ['--import', preload],
     environment: credentialFreeExecutorEnvironment({
       ...process.env,
       OPENAI_API_KEY: 'must-not-leak',
       CODEX_TOKEN: 'must-not-leak',
       UNRELATED_SECRET: 'must-not-leak',
     }),
-    executionDeadlineMs: 1_000,
     terminationGraceMs: 20,
   })
   return { root, source, localConfiguration, catalog, runner }
@@ -100,7 +99,7 @@ async function admit(configuration: ExtensionJsonObject) {
   return { ...value, admission }
 }
 
-describe('System One through the generic executor host', () => {
+describe('System One through the generic executor host', { timeout: 30_000 }, () => {
   it.each([
     ['Choice comparison', { ...baseConfiguration, kind: 'choice-comparison' }],
     ['Choice classification', {

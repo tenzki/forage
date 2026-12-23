@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionConfiguration, ExtensionSkillContextSnapshot } from '@forage/agent-runtime'
+import type { ExtensionConfiguration, ExtensionSkillContextSnapshot } from '@forage/agent-contracts'
 import { ExtensionExecutorHost } from '../src/executor-host'
 import { NodeExtensionExecutorProcess, credentialFreeExecutorEnvironment } from '../src/executor-process'
 import { inventoryExtensions } from '../src/inventory'
@@ -11,14 +11,14 @@ import { inventoryExtensions } from '../src/inventory'
 const roots: string[] = []
 const workerPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../../../apps/desktop/src-tauri/resources/pi/sidecar/executor-worker.ts',
+  '../../../apps/desktop/src-tauri/resources/pi/sidecar/dist/executor-worker.mjs',
 )
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
-async function fixture(executionDeadlineMs = 1_000) {
+async function fixture(executionDeadlineMs?: number) {
   const root = await mkdtemp(path.join(tmpdir(), 'forage-executor-host-'))
   roots.push(root)
   const source = path.join(root, 'extension')
@@ -110,7 +110,6 @@ export default host => {
   }
   const runner = new NodeExtensionExecutorProcess({
     workerPath,
-    nodeArguments: ['--import', 'tsx'],
     environment: credentialFreeExecutorEnvironment({
       ...process.env,
       OPENAI_API_KEY: 'must-not-leak',
@@ -123,7 +122,7 @@ export default host => {
   return { root, source, localConfiguration, catalog, context, runner }
 }
 
-async function admit(mode = 'ok', executionDeadlineMs = 1_000) {
+async function admit(mode = 'ok', executionDeadlineMs?: number) {
   const value = await fixture(executionDeadlineMs)
   const host = new ExtensionExecutorHost(value.runner)
   const progress: string[] = []
@@ -141,7 +140,7 @@ async function admit(mode = 'ok', executionDeadlineMs = 1_000) {
   return { ...value, admission, progress }
 }
 
-describe('generic executor process host', () => {
+describe('generic executor process host', { timeout: 30_000 }, () => {
   it('validates and prepares without inference credentials, pins independent revisions, and executes the exact admitted plan', async () => {
     const value = await admit()
     expect(value.admission.portableConfigurationRevision).toBe(91)

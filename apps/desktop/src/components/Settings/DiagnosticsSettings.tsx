@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { storageMode } from '../../native/serverConnection'
 import { getProviderModels } from '@forage/pi-runtime/provider-catalog'
 import { probeCodexRuntime, probePiRuntime } from '../../agent/piSidecarClient'
 import { TauriServerAgentTransport } from '../../agent/serverExecutor'
@@ -39,7 +39,7 @@ export function DiagnosticsSettings({ onConnection }: { onConnection: () => void
     await Promise.allSettled([
       (async () => {
         try {
-          const mode = await bounded(invoke<'local' | 'server'>('event_store_storage_mode'))
+          const mode = await bounded(storageMode())
           if (mode === 'local') {
             const settings = useSettingsStore.getState()
             const account = settings.localCredentials.find((entry) => entry.id === settings.localCompute.credentialRef && entry.provider === settings.localCompute.provider && entry.status === 'connected')

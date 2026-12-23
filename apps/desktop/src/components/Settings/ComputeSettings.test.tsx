@@ -34,7 +34,7 @@ function unconnectedInvoke(options: { seedFails?: string } = {}) {
     }
     if (command === 'event_store_events_after') return []
     if (command === 'server_seed_outline') {
-      if (options.seedFails) throw new Error(options.seedFails)
+      if (options.seedFails) throw { code: 'server_rejected', message: options.seedFails, ...(/already been seeded/.test(options.seedFails) ? { serverCode: 'outline_already_seeded' } : {}) }
       return { outlineId: 'outline-1', revision: 0, integrityHash: 'b'.repeat(64) }
     }
     if (command === 'event_store_mark_seeded') return undefined
@@ -53,7 +53,7 @@ function unconnectedInvoke(options: { seedFails?: string } = {}) {
     if (command === 'server_agent_configuration_mirror') return null
     if (command === 'server_provisioning_state') return provisioning
     if (command === 'server_set_provisioning_state') { provisioning = (arguments_ as { progress: unknown }).progress; return undefined }
-    if (command === 'server_agent_configuration') throw new Error('not published')
+    if (command === 'server_agent_configuration') throw { code: 'server_rejected', message: 'conflict: No server agent configuration has been published.', serverCode: 'configuration_not_published' }
     throw new Error(`unexpected command ${command}`)
   })
 }
@@ -267,7 +267,7 @@ describe('compute settings', () => {
       if (command === 'event_store_storage_mode') return 'server'
       if (command === 'server_connection_info') return connection
       if (command === 'server_agent_configuration') {
-        throw new Error('conflict: No server agent configuration has been published.')
+        throw { code: 'server_rejected', message: 'conflict: No server agent configuration has been published.', serverCode: 'configuration_not_published' }
       }
       if (command === 'server_agent_publish_configuration') {
         const request = (arguments_ as { request: { configuration: unknown } }).request
@@ -277,7 +277,7 @@ describe('compute settings', () => {
     })
     render(<ComputeSettings />)
 
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('server_agent_configuration', undefined))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('server_agent_configuration'))
     expect(invoke).not.toHaveBeenCalledWith('server_agent_publish_configuration', expect.anything())
     expect(await screen.findByText(/Step 2 of 4/)).toBeTruthy()
     expect(screen.getByText(/Copy everything to server/)).toBeTruthy()

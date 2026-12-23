@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ActivityCall } from '../components/Agent/ActivitySidebar'
+import type { ActivityCall } from './activity'
 import { groupSkillCalls, skillCallThread } from './skillCalls'
 
 function run(id: string, timestamp: number, extra: Partial<ActivityCall> = {}): ActivityCall {

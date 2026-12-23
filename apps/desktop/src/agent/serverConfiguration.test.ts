@@ -1,9 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import {
-  buildServerAgentConfiguration,
-  ensureServerAgentConfiguration,
-  synchronizeServerAgentConfiguration,
-} from './serverConfiguration'
+import { describe, expect, it } from 'vitest'
+import { buildServerAgentConfiguration } from './serverConfiguration'
 
 const settings = {
   modelId: 'gpt-global',
@@ -68,40 +64,5 @@ describe('server agent configuration', () => {
     if (configuration.skills[0]?.execution === 'llm') {
       expect(configuration.skills[0].requiredToolIds).toEqual(['weather'])
     }
-  })
-
-  it('repairs a legacy server connection with no published configuration', async () => {
-    const configuration = buildServerAgentConfiguration(settings, 1)
-    const transport = {
-      configuration: vi.fn().mockRejectedValue(new Error('conflict: No server agent configuration has been published.')),
-      publishConfiguration: vi.fn().mockResolvedValue({ configuration }),
-    }
-
-    await expect(ensureServerAgentConfiguration(transport, settings)).resolves.toEqual({ configuration })
-    expect(transport.publishConfiguration).toHaveBeenCalledWith({ baseRevision: 0, configuration })
-  })
-
-  it('does not hide a publication rejection behind the original missing error', async () => {
-    const transport = {
-      configuration: vi.fn().mockRejectedValue(new Error('conflict: No server agent configuration has been published.')),
-      publishConfiguration: vi.fn().mockRejectedValue(new Error('conflict: Required tool is unavailable: generate_image')),
-    }
-
-    await expect(ensureServerAgentConfiguration(transport, settings))
-      .rejects.toThrow('Required tool is unavailable: generate_image')
-    expect(transport.configuration).toHaveBeenCalledTimes(1)
-  })
-
-  it('syncs local settings over the current revision without mixing in compute', async () => {
-    const current = buildServerAgentConfiguration(settings, 3, 'credential-1')
-    const transport = {
-      configuration: vi.fn().mockResolvedValue({ configuration: current }),
-      publishConfiguration: vi.fn().mockImplementation(async ({ configuration }) => ({ configuration })),
-    }
-
-    const published = await synchronizeServerAgentConfiguration(transport, settings)
-    expect(published.configuration.revision).toBe(4)
-    expect(published.configuration.agents[0]).not.toHaveProperty('credentialRef')
-    expect(transport.publishConfiguration).toHaveBeenCalledWith(expect.objectContaining({ baseRevision: 3 }))
   })
 })

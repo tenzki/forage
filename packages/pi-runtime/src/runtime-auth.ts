@@ -1,5 +1,5 @@
 import { createModels, InMemoryCredentialStore, type Models } from '@earendil-works/pi-ai'
-import { modelProviderSchema, type ApiKeyProvider, type ModelProvider } from '@forage/agent-runtime'
+import { modelProviderSchema, type ApiKeyProvider, type ModelProvider } from '@forage/agent-contracts'
 import { providerFactories } from './provider-catalog'
 
 export type ModelRuntime = Models

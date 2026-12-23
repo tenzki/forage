@@ -1,7 +1,7 @@
 // Isolated native App fixture. Only provider/model transports are deterministic.
 import { createRoot } from 'react-dom/client'
 import type { Editor } from '@tiptap/core'
-import type { LocalRunResult } from '@forage/agent-runtime'
+import type { LocalRunResult } from '@forage/agent-contracts'
 import App from '../src/App'
 import '../src/style.css'
 import { useSettingsStore } from '../src/store/settingsStore'

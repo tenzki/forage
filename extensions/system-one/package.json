@@ -13,7 +13,7 @@
     "@forage/extension-api": "workspace:*"
   },
   "devDependencies": {
-    "@forage/agent-runtime": "workspace:*",
+    "@forage/agent-contracts": "workspace:*",
     "@forage/extension-host": "workspace:*",
     "@types/node": "^26.2.0",
     "typescript": "^5",

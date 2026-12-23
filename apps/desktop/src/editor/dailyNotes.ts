@@ -2,7 +2,7 @@ import type { Editor } from '@tiptap/core'
 import { findSystemNode, isCanonicalDailyDate } from '@forage/document'
 import { collectBullets, focusFirstChildOrCreate, updateBulletText } from './outlineModel'
 import { setZoom } from './outlinerUi'
-import { SYSTEM_MAINTENANCE_META } from './systemNodeGuards'
+import { excludeFromHistory, systemMaintenanceMeta } from './transactionMeta'
 
 export interface OpenDailyNoteOptions {
   date?: string
@@ -90,8 +90,8 @@ export function openOrCreateDailyNote(editor: Editor, options: OpenDailyNoteOpti
   })
 
   const transaction = editor.state.tr
-  transaction.setMeta(SYSTEM_MAINTENANCE_META, true)
-  transaction.setMeta('addToHistory', false)
+  systemMaintenanceMeta.set(transaction, true)
+  excludeFromHistory(transaction)
   if (!nestedList || nestedListOffset < 0) {
     transaction.insert(
       container.pos + container.node.nodeSize - 1,

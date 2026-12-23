@@ -29,7 +29,7 @@ async function child(directory: string, scenario: string, phase: 'crash' | 'reco
 }
 
 describe('recovery after forced process death', () => {
-  it.each(['completed', 'safe', 'unsafe', 'images', 'budget', 'suspend'])('recovers %s tool execution using its replay policy', async (scenario) => {
+  it.each(['completed', 'safe', 'unsafe', 'declared-safe', 'declared-unsafe', 'images', 'budget', 'suspend'])('recovers %s tool execution using its replay policy', async (scenario) => {
     const directory = mkdtempSync(join(tmpdir(), 'forage-durable-crash-')); directories.push(directory)
     await child(directory, scenario, 'crash')
     const recovered = JSON.parse((await child(directory, scenario, 'recover')).trim())
@@ -38,7 +38,7 @@ describe('recovery after forced process death', () => {
     else expect(recovered).toMatchObject({ type: 'outline', outline: { nodes: [{ text: 'Recovered.' }] } })
     expect(readFileSync(join(directory, 'hooks'), 'utf8').trim().split('\n')).toEqual(['start', 'end'])
     const effects = readFileSync(join(directory, 'effects'), 'utf8').trim().split('\n')
-    expect(effects).toHaveLength(scenario === 'safe' || scenario === 'budget' ? 2 : 1)
-    if (scenario === 'safe' || scenario === 'completed' || scenario === 'suspend') expect(recovered.outline.sources).toEqual([{ url: 'https://example.com/evidence', label: 'Evidence' }])
+    expect(effects).toHaveLength(scenario === 'safe' || scenario === 'declared-safe' || scenario === 'budget' ? 2 : 1)
+    if (scenario === 'safe' || scenario === 'declared-safe' || scenario === 'completed' || scenario === 'suspend') expect(recovered.outline.sources).toEqual([{ url: 'https://example.com/evidence', label: 'Evidence' }])
   }, 30_000)
 })

@@ -15,7 +15,7 @@ import { useMcpStore } from '../src/store/mcpStore'
 import { skillExecution } from '../src/agent/skillExecution'
 import { LocalAgentExecutor } from '../src/agent/localExecutor'
 import { NativeEventRepository } from '../src/persistence/eventStore'
-import type { LocalRunResult } from '@forage/agent-runtime'
+import type { LocalRunResult } from '@forage/agent-contracts'
 import { initialProgress, useOnboardingStore } from '../src/onboarding/progress'
 const viewUpdates: number[] = []
 const updateState = EditorView.prototype.updateState

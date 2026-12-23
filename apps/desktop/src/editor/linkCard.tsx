@@ -17,7 +17,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { LinkPreviewCard, type LinkPreviewActions, type LinkPreviewModel } from '../components/Outliner/LinkPreviewCard'
 import { ensurePreview, readPreview, retryPreview } from './linkPreview'
 import { bulletIdAtDom, openExternally, requestLinkPeek } from './externalLinks'
-import { collectBacklinks, OUTLINE_INTERNAL_LINK_EVENT } from './internalLinks'
+import { collectBacklinks } from './internalLinks'
+import { outlineEvents } from './outlineEvents'
 import { collectBullets } from './outlineModel'
 
 const linkCardPluginKey = new PluginKey('outlineLinkCards')
@@ -147,13 +148,11 @@ function actionsFor(current: Shown): LinkPreviewActions {
     onOpenInternal: () => {
       if (target.kind !== 'internal') return
       hideCard()
-      window.dispatchEvent(new CustomEvent(OUTLINE_INTERNAL_LINK_EVENT, { detail: { targetId: target.targetId, sourcePaneId: view.dom.dataset.paneId } }))
+      outlineEvents.emit('internalLink', { targetId: target.targetId, sourcePaneId: view.dom.dataset.paneId })
     },
     onOpenRight: () => {
       hideCard()
-      if (target.kind === 'internal') window.dispatchEvent(new CustomEvent(OUTLINE_INTERNAL_LINK_EVENT, {
-        detail: { targetId: target.targetId, sourcePaneId: view.dom.dataset.paneId, openRight: true },
-      }))
+      if (target.kind === 'internal') outlineEvents.emit('internalLink', { targetId: target.targetId, sourcePaneId: view.dom.dataset.paneId, openRight: true })
       else requestLinkPeek(target.href, bulletIdAtDom(view, target.anchor), view.dom.dataset.paneId)
     },
     onRelink: () => {

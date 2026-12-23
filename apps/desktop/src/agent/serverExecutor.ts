@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from '@tauri-apps/api/core'
+import { invoke as tauriInvoke } from '../native/invoke'
 import { z } from 'zod'
 import {
   agentActivityPageSchema,
@@ -24,7 +24,7 @@ import {
   outlineSearchQuerySchema,
   outlineSearchResponseSchema,
 } from '@forage/protocol'
-import { runInputSchema, type ActivityEvent, type RunInput, type RunStatus } from '@forage/agent-runtime'
+import { runInputSchema, type ActivityEvent, type RunInput, type RunStatus } from '@forage/agent-contracts'
 import { canonicalJson } from '@forage/domain'
 import { agentRunSignals, agentWaitMs, waitForAgentRunSignal, type AgentRunSignals } from './agentRunSignals'
 import { streamLiveness, type StreamLivenessTracker } from '../sync/streamLiveness'

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { readFile, readdir, realpath, rename, rm, stat, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, readdir, realpath, rename, rm, writeFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import {
   extensionSourceRequestSchema,
@@ -10,10 +10,11 @@ import {
   type ExtensionSource,
   type ExtensionSourceConfiguration,
   type ExtensionSourceRequest,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import { ExtensionConfigurationStore, canonicalizeExtensionDirectory } from './configuration'
 import { inspectExtensionSource } from './inventory'
 import { cleanupManagedRevisions, deferManagedInstallationRemoval } from './leases'
+import { isDirectory, isFile, isNodeError, normalizePath } from './paths'
 
 const COMMAND_OUTPUT_LIMIT = 64_000
 const COMMAND_TIMEOUT_MS = 120_000
@@ -420,20 +421,4 @@ async function assertPackageHasNoInstallScripts(root: string, packageJsonPath: s
 
 function safeSegment(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 80) || 'revision'
-}
-
-function normalizePath(value: string): string {
-  return value.split(path.sep).join('/')
-}
-
-async function isFile(value: string): Promise<boolean> {
-  try { return (await stat(value)).isFile() } catch { return false }
-}
-
-async function isDirectory(value: string): Promise<boolean> {
-  try { return (await stat(value)).isDirectory() } catch { return false }
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error
 }

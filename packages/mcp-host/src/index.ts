@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Transport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import { redactSecrets } from '@forage/pi-runtime/redaction'
 import { oauthFetch } from './oauthFetch'
 import {
   AgentRuntimeError, MCP_MAX_TOOLS, mcpConnectionAvailable, mcpConnectionSchema, mcpServerConfigSchema, mcpToolSchema,
   type McpConnection, type McpRunConnection, type McpServerConfig, type McpTool, type RuntimeTool,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 const MAX_MESSAGE_BYTES = 2_000_000
 const MAX_RESULT_CHARS = 40_000
@@ -34,8 +35,7 @@ export function mcpSecretValues(config: McpServerConfig): string[] {
 }
 
 function redact(text: string, secrets: readonly string[]): string {
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) text = text.split(secret).join('[redacted]')
-  return text.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+  return redactSecrets(text, secrets).replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
 }
 
 /** Never inherit the sidecar's model credentials or the backend's database/encryption secrets. */
@@ -249,7 +249,10 @@ export async function openMcpTools(
           throw new Error('MCP connection binding changed. Reconnect the server before retrying.')
         }
         tools.push({ id: tool.id, name: `${connection.name} · ${discovered.name}`, description: discovered.description,
-          inputSchema: discovered.inputSchema, execute: (input, callSignal) => session.call(discovered, input, callSignal) })
+          inputSchema: discovered.inputSchema,
+          // A remote tool's effects are unknown, so an interrupted call is never repeated.
+          replay: 'unsafe', origin: 'mcp',
+          execute: (input, callSignal) => session.call(discovered, input, callSignal) })
       }
     }
     for (const id of allowed) if (/^mcp_[ls]_/.test(id) && !ids.has(id)) throw new Error('An admitted MCP tool is unavailable. Refresh its connection.')

@@ -5,10 +5,12 @@ import type { Transaction } from '@tiptap/pm/state'
 import { createInitialOutlineState, reduceOutlineEvent } from '@forage/domain'
 import type { LocalAgentRun } from '../persistence/eventStore'
 import { BulletAttributes } from '../editor/extensions'
-import { InternalLink, OUTLINE_INTERNAL_LINK_EVENT } from '../editor/internalLinks'
+import { InternalLink } from '../editor/internalLinks'
+import { outlineEvents } from '../editor/outlineEvents'
 import { collectBullets, findBullet, moveBulletTo, trashBullet } from '../editor/outlineModel'
 import { placeRetainedExtensionSkillResult } from './extensionResultPlacement'
 import { commitExtensionSkillResult } from './insertIntoEditor'
+import { changeGroupMeta } from '../editor/transactionMeta'
 import { captureDocumentEvent, finalizeDocumentEvent } from '../editor/eventCapture'
 
 function item(id: string, text: string) {
@@ -175,11 +177,11 @@ describe('retained extension result placement', () => {
     expect(moveBulletTo(editor, 'candidate', 'destination', 'inside')).toBe(true)
 
     const listener = vi.fn()
-    window.addEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    const stopListening = outlineEvents.on('internalLink', listener)
     editor.view.dom.querySelector('a[data-internal-node-id="candidate"]')
       ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect((listener.mock.calls[0]?.[0] as CustomEvent | undefined)?.detail.targetId).toBe('candidate')
-    window.removeEventListener(OUTLINE_INTERNAL_LINK_EVENT, listener)
+    expect(listener.mock.calls[0]?.[0]?.targetId).toBe('candidate')
+    stopListening()
 
     expect(trashBullet(editor, 'candidate')).not.toBeNull()
     expect(editor.view.dom.querySelector('.internal-link-broken')).toBeTruthy()
@@ -195,7 +197,7 @@ describe('retained extension result placement', () => {
     const before = editor.getJSON() as Record<string, unknown>
     let placementTransaction: Transaction | null = null
     editor.on('transaction', ({ transaction }) => {
-      if (transaction.getMeta('forageChangeGroup') === 'run-event') placementTransaction = transaction
+      if (changeGroupMeta.get(transaction) === 'run-event') placementTransaction = transaction
     })
 
     commitExtensionSkillResult(editor, 'invocation', 'label', 'run-event', {

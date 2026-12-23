@@ -1,10 +1,27 @@
 {
   "identifier": "default",
   "description": "Default capabilities",
-  "windows": ["main"],
+  "webviews": ["main"],
   "permissions": [
     "core:default",
     "store:default",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "node-version",
+          "cmd": "node",
+          "sidecar": false,
+          "args": ["--version"]
+        },
+        {
+          "name": "codex-version",
+          "cmd": "codex",
+          "sidecar": false,
+          "args": ["--version"]
+        }
+      ]
+    },
     {
       "identifier": "http:default",
       "allow": [
@@ -26,31 +43,6 @@
       "allow": [{ "path": "$HOME/.forage/extensions" }]
     },
     "dialog:allow-open",
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "node-sidecar",
-          "cmd": "node",
-          "sidecar": false,
-          "args": [
-            { "validator": "^.+sidecar/dist/(?:index|management|mcp-management|mcp-oauth|executor)\\.mjs$" }
-          ]
-        },
-        {
-          "name": "node-version",
-          "cmd": "node",
-          "sidecar": false,
-          "args": ["--version"]
-        },
-        {
-          "name": "codex-version",
-          "cmd": "codex",
-          "sidecar": false,
-          "args": ["--version"]
-        }
-      ]
-    },
     "shell:allow-stdin-write",
     "shell:allow-kill"
   ]

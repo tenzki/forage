@@ -4,10 +4,6 @@ const createCommand = vi.hoisted(() => vi.fn())
 let stdoutHandler: ((value: string) => void) | undefined
 let written: string[] = []
 
-vi.mock('@tauri-apps/api/path', () => ({
-  resolveResource: vi.fn(async (resource: string) => `/resources/${resource}`),
-}))
-
 vi.mock('@tauri-apps/plugin-shell', () => ({
   Command: {
     create: createCommand.mockImplementation(() => {
@@ -38,7 +34,7 @@ describe('ExtensionManagementClient', () => {
     const client = new ExtensionManagementClient()
     await client.start()
     const options = createCommand.mock.calls[0]![2] as { env: Record<string, string> }
-    expect(createCommand.mock.calls[0]![1]).toEqual(['/resources/resources/pi/sidecar/dist/management.mjs'])
+    expect(createCommand).toHaveBeenCalledWith('node-sidecar-management', [], options)
     expect(options.env).toEqual({})
     expect(JSON.stringify(options)).not.toMatch(/API_KEY|access.token|forage-extension\//i)
     await client.stop()

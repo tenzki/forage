@@ -1,22 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSettingsStore } from './settingsStore'
+import { createSettingsStore } from './settingsStore'
+import { createFakeSettingsRepository } from './fakeSettingsRepository'
 import { LOCAL_SETTINGS_FIELD } from './settingsMigration'
 
-const fixture = vi.hoisted(() => ({ values: new Map<string, unknown>(), secrets: new Map<string, string>(), save: vi.fn(async () => {}), fetch: vi.fn() }))
-vi.mock('@tauri-apps/plugin-http', () => ({ fetch: fixture.fetch }))
-vi.mock('@tauri-apps/plugin-store', () => ({ load: async () => ({
-  get: async (field: string) => fixture.values.get(field), set: async (field: string, value: unknown) => { fixture.values.set(field, structuredClone(value)) },
-  delete: async (field: string) => { fixture.values.delete(field) }, save: fixture.save,
-}) }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args: { reference: string; secret?: string }) => {
-  if (command === 'local_credential_store') fixture.secrets.set(args.reference, args.secret!)
-  if (command === 'local_credential_remove') fixture.secrets.delete(args.reference)
-  if (command === 'local_credential_load') {
-    const secret = fixture.secrets.get(args.reference)
-    if (!secret) throw new Error('stored credential is missing')
-    return secret
-  }
-} }))
+const fetch = vi.fn()
+const repository = createFakeSettingsRepository(fetch)
+const useSettingsStore = createSettingsStore({ repository })
+const fixture = { values: repository.values, secrets: repository.secrets, save: vi.spyOn(repository.file, 'save'), fetch }
 
 const initial = useSettingsStore.getState()
 beforeEach(async () => {

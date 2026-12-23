@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { extensionManagementResponseSchema, type ExtensionManagementResponse } from '@forage/agent-runtime'
+import { extensionManagementResponseSchema, type ExtensionManagementResponse } from '@forage/agent-contracts'
 
 const sidecarRoot = path.dirname(fileURLToPath(import.meta.url))
 const referenceRoot = path.resolve(sidecarRoot, '../../../../../../extensions/reference')

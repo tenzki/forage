@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -13,12 +12,13 @@ import {
   type ExtensionConfiguration,
   type ExtensionDiagnostic,
   type ExtensionSource,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 import {
   ExtensionConfigurationStore,
   canonicalizeExtensionDirectory,
   resolveConfiguredPath,
 } from './configuration'
+import { isFile, isNodeError, isWithin, normalizePath, sha256 } from './paths'
 
 const MANIFEST_FILE = 'forage.extension.json'
 
@@ -61,7 +61,7 @@ async function configuredSources(
       try {
         canonicalPath = await canonicalizeExtensionDirectory(configurationRoot, configured.source.path)
       } catch {
-        canonicalPath = normalizeAbsolutePath(resolveConfiguredPath(configurationRoot, configured.source.path))
+        canonicalPath = normalizePath(resolveConfiguredPath(configurationRoot, configured.source.path))
       }
       source = extensionSourceSchema.parse({
         kind: 'local',
@@ -75,7 +75,7 @@ async function configuredSources(
       try {
         canonicalPath = await canonicalizeExtensionDirectory(configurationRoot, canonicalPath)
       } catch {
-        canonicalPath = normalizeAbsolutePath(path.resolve(canonicalPath))
+        canonicalPath = normalizePath(path.resolve(canonicalPath))
       }
       source = extensionSourceSchema.parse({ ...configured.resolvedSource, canonicalPath })
     }
@@ -99,8 +99,8 @@ async function dropInSources(extensionsPath: string): Promise<InventoryCandidate
   for (const entry of directoryEntries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (!entry.isDirectory()) continue
     const candidatePath = path.join(extensionsPath, entry.name)
-    if (!await fileExists(path.join(candidatePath, MANIFEST_FILE))) continue
-    const canonicalPath = normalizeAbsolutePath(await realpath(candidatePath))
+    if (!await isFile(path.join(candidatePath, MANIFEST_FILE))) continue
+    const canonicalPath = normalizePath(await realpath(candidatePath))
     output.push({
       source: extensionSourceSchema.parse({
         kind: 'drop-in',
@@ -123,7 +123,7 @@ export async function inspectExtensionSource(
   const manifestPath = path.join(sourceRoot, MANIFEST_FILE)
   let serialized: string
   try {
-    const canonicalManifestPath = normalizeAbsolutePath(await realpath(manifestPath))
+    const canonicalManifestPath = normalizePath(await realpath(manifestPath))
     if (!isWithin(sourceRoot, canonicalManifestPath)) {
       return errorEntry(candidate.source, diagnostic('manifest_path_escape', 'Extension manifest resolves outside its source directory.'))
     }
@@ -168,7 +168,7 @@ export async function inspectExtensionSource(
   let entryDigest: string | undefined
   try {
     const entryPath = path.resolve(sourceRoot, manifest.entry.slice(2))
-    const canonicalEntryPath = normalizeAbsolutePath(await realpath(entryPath))
+    const canonicalEntryPath = normalizePath(await realpath(entryPath))
     if (!isWithin(sourceRoot, canonicalEntryPath)) {
       diagnostics.push(diagnostic('entry_path_escape', 'The extension entry resolves outside its source directory.', manifest.entry))
     } else {
@@ -402,30 +402,4 @@ function declaredExecutors(
   declaration: NonNullable<ExtensionCatalogEntry['manifest']>,
 ) {
   return declaration.contributes.executors ?? []
-}
-
-function isWithin(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
-}
-
-function normalizeAbsolutePath(value: string): string {
-  return value.split(path.sep).join('/')
-}
-
-function sha256(value: string | Uint8Array): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    const metadata = await stat(filePath)
-    return metadata.isFile()
-  } catch {
-    return false
-  }
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error
 }

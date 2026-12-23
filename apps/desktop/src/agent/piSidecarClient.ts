@@ -1,11 +1,16 @@
-import { appDataDir, resolveResource } from '@tauri-apps/api/path'
-import { Command, type Child } from '@tauri-apps/plugin-shell'
-import { extensionLogEntrySchema, extensionProgressSchema, mcpConnectionAvailable, mcpOAuthTokenRequestSchema, mcpOAuthRequiredSchema, type McpRunConnection } from '@forage/agent-runtime'
+import { appDataDir } from '../native/paths'
+import { probeRuntime, type RuntimeStatus } from '../native/runtimeProbe'
+
+export type PiRuntimeStatus = RuntimeStatus
+import { mcpConnectionAvailable, mcpOAuthTokenRequestSchema, mcpOAuthRequiredSchema, type McpRunConnection } from '@forage/agent-contracts'
+import { isSidecarEventType, sidecarEventSchema, SIDECAR_MAX_EVENT_CHARACTERS } from '@forage/protocol/sidecar'
+import { reportBackgroundError } from '../lib/errors'
+import { SidecarProcess } from '../native/sidecarProcess'
 import { markMcpSignInRequired, resolveMcpAccessToken } from './mcpOAuthClient'
-import type { ModelProvider } from '@forage/agent-runtime'
+import type { ModelProvider } from '@forage/agent-contracts'
 
 const STDERR_LIMIT = 16_000
-const STDOUT_LINE_LIMIT = 8_000_000
+const STDOUT_LINE_LIMIT = SIDECAR_MAX_EVENT_CHARACTERS
 // MCP stdio cleanup can use two 2-second termination grace periods.
 const ABORT_GRACE_MS = 6_500
 
@@ -21,35 +26,7 @@ export interface PiProcessOptions {
   oauthExpires?: number
 }
 
-export interface PiRuntimeStatus {
-  available: boolean
-  version?: string
-  error?: string
-}
-
-async function probeRuntime(commandName: string, label: string): Promise<PiRuntimeStatus> {
-  const command = Command.create(commandName, ['--version'])
-  let stdout = ''
-  let stderr = ''
-  command.stdout.on('data', (data) => { stdout += data })
-  command.stderr.on('data', (data) => { stderr += data })
-  const closed = new Promise<{ code: number | null; error?: string }>((resolve) => {
-    command.on('error', (error) => resolve({ code: null, error }))
-    command.on('close', ({ code }) => resolve({ code }))
-  })
-  try {
-    await command.spawn()
-    const result = await closed
-    const version = stdout.trim()
-    return result.code === 0 && version
-      ? { available: true, version }
-      : { available: false, error: result.error || stderr.trim() || `${label} exited with code ${result.code}.` }
-  } catch (error) {
-    return { available: false, error: message(error) }
-  }
-}
-
-export async function probePiRuntime(): Promise<PiRuntimeStatus> {
+export async function probePiRuntime(): Promise<RuntimeStatus> {
   const status = await probeRuntime('node-version', 'Pi Durable')
   const version = /^v?(\d+)\.(\d+)/.exec(status.version ?? '')
   if (status.available && (!version || Number(version[1]) < 22 || (Number(version[1]) === 22 && Number(version[2]) < 19))) {
@@ -58,17 +35,14 @@ export async function probePiRuntime(): Promise<PiRuntimeStatus> {
   return status
 }
 
-export function probeCodexRuntime(): Promise<PiRuntimeStatus> {
+export function probeCodexRuntime(): Promise<RuntimeStatus> {
   return probeRuntime('codex-version', 'Codex')
 }
 
 export class PiSidecarClient {
-  private child: Child | null = null
-  private command: Command<string> | null = null
+  private process: SidecarProcess | null = null
   private listeners = new Set<(event: PiSidecarEvent) => void>()
-  private stderr = ''
-  private stdoutBuffer = ''
-  private stopping = false
+  private lastStderr = ''
   private aborting = false
   private abortTimer: ReturnType<typeof setTimeout> | null = null
   private knownSecrets: string[] = []
@@ -90,14 +64,11 @@ export class PiSidecarClient {
   }
 
   async start(options: PiProcessOptions): Promise<void> {
-    if (this.child) throw new Error('Pi subprocess is already running.')
-    this.stopping = false
+    if (this.process) throw new Error('Pi subprocess is already running.')
     this.aborting = false
     this.knownSecrets = [options.apiKey].filter(Boolean)
     const agentDir = await appDataDir()
 
-    const indexPath = await resolveResource('resources/pi/sidecar/dist/index.mjs')
-    const args = [indexPath]
     const env = {
       PI_CODING_AGENT_DIR: `${agentDir.replace(/\/$/, '')}/pi-agent`,
       AI_CHAT_PROVIDER: options.provider,
@@ -108,9 +79,6 @@ export class PiSidecarClient {
         ? { AI_CHAT_OAUTH_EXPIRES: String(options.oauthExpires) }
         : {}),
     }
-    this.command = Command.create('node-sidecar', args, { env })
-    this.attachProcessListeners(this.command)
-
     let unsubscribeStartup: () => void = () => undefined
     const startup = new Promise<void>((resolve, reject) => {
       unsubscribeStartup = this.onEvent((event) => {
@@ -124,7 +92,16 @@ export class PiSidecarClient {
       })
     })
     try {
-      this.child = await this.command.spawn()
+      this.process = await SidecarProcess.spawn({
+        entry: 'index',
+        label: 'Pi Durable',
+        env,
+        maxLineCharacters: STDOUT_LINE_LIMIT,
+        maxStderrCharacters: STDERR_LIMIT,
+        redact: (text) => sanitize(text, this.knownSecrets),
+        onMessage: (event) => this.handleMessage(event),
+        onFailure: (error) => this.handleExit(new Error(error.kind === 'exit' ? `${error.message} ${this.getStderr()}` : error.message)),
+      })
     } catch (error) {
       unsubscribeStartup()
       throw new Error(`Could not start the Pi Durable sidecar. Install dependencies with 'pnpm install' from the repository root. ${message(error)}`)
@@ -149,14 +126,14 @@ export class PiSidecarClient {
 
   async abort(): Promise<void> {
     this.mcpAbort.abort()
-    if (!this.child) return
+    if (!this.process) return
     this.aborting = true
     this.clearAbortTimer()
     this.abortTimer = setTimeout(() => {
-      const child = this.child
-      if (!child || !this.aborting) return
-      this.child = null
-      void child.kill().catch(() => undefined)
+      const process = this.process
+      if (!process || !this.aborting) return
+      this.detach()
+      void process.kill()
       this.handleExit(new Error('Pi Durable did not stop within the cancellation grace period.'))
     }, ABORT_GRACE_MS)
     await this.write({ type: 'abort' })
@@ -166,7 +143,7 @@ export class PiSidecarClient {
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
         unsubscribe()
-        reject(new Error(`Timed out waiting for Pi Durable. ${this.stderr}`))
+        reject(new Error(`Timed out waiting for Pi Durable. ${this.getStderr()}`))
       }, timeoutMs)
       const unsubscribe = this.onEvent((event) => {
         if (event.type === 'process_error') {
@@ -185,79 +162,53 @@ export class PiSidecarClient {
   async stop(): Promise<void> {
     this.mcpAbort.abort()
     this.mcpBindings.clear()
-    this.stopping = true
-    const child = this.child
-    this.child = null
-    this.command = null
+    const process = this.process
+    this.detach()
     this.clearAbortTimer()
-    if (child) {
-      try {
-        await child.kill()
-      } catch (error) {
-        console.warn('[pi-sidecar] failed to stop subprocess:', error)
-      }
-    }
+    if (process) await process.kill()
     this.listeners.clear()
     this.knownSecrets = []
   }
 
   getStderr(): string {
-    return this.stderr
+    return this.process?.stderr ?? this.lastStderr
   }
 
-  private attachProcessListeners(command: Command<string>): void {
-    command.stdout.on('data', (data) => this.handleStdout(data))
-    command.stderr.on('data', (data) => {
-      this.stderr = `${this.stderr}${sanitize(data, this.knownSecrets)}\n`.slice(-STDERR_LIMIT)
-    })
-    command.on('error', (error) => this.handleExit(new Error(error)))
-    command.on('close', ({ code, signal }) => {
-      if (this.stopping) return
-      this.handleExit(new Error(`Pi Durable exited unexpectedly (code ${code}, signal ${signal}). ${this.stderr}`))
-    })
+  /** Forgets the process but keeps its captured stderr for the error that follows. */
+  private detach(): void {
+    if (this.process) this.lastStderr = this.process.stderr
+    this.process = null
   }
 
-  private handleStdout(data: string): void {
-    this.stdoutBuffer += data
-    if (this.stdoutBuffer.length > STDOUT_LINE_LIMIT) {
-      this.handleExit(new Error('Pi Durable output exceeded the allowed message size.'))
+  /** One decoded stdout line. Throwing marks the output malformed and stops the process. */
+  private handleMessage(event: unknown): void {
+    if (event && typeof event === 'object' && 'type' in event && event.type === 'mcp_oauth_token_request') {
+      const request = mcpOAuthTokenRequestSchema.parse(event)
+      const signal = this.mcpAbort.signal
+      const binding = this.mcpBindings.get(request.connectionId)
+      void (async () => {
+        let accessToken: string | undefined
+        if (binding === request.resource && !this.aborting && this.process) {
+          accessToken = await resolveMcpAccessToken(request.connectionId, request.resource, signal, this.mcpRevisions.get(request.connectionId)).catch(() => undefined)
+          if (accessToken) this.knownSecrets.push(accessToken)
+        }
+        if (!signal.aborted) await this.write({ type: 'mcp_oauth_token_response', requestId: request.requestId, ...(accessToken ? { accessToken } : {}) }).catch(() => undefined)
+      })()
       return
     }
-    const lines = this.stdoutBuffer.split('\n')
-    this.stdoutBuffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (!line.trim()) continue
-      try {
-        const event = JSON.parse(line) as unknown
-        if (event && typeof event === 'object' && 'type' in event && event.type === 'mcp_oauth_token_request') {
-          const request = mcpOAuthTokenRequestSchema.parse(event)
-          const signal = this.mcpAbort.signal
-          const binding = this.mcpBindings.get(request.connectionId)
-          void (async () => {
-            let accessToken: string | undefined
-            if (binding === request.resource && !this.aborting && !this.stopping) {
-              accessToken = await resolveMcpAccessToken(request.connectionId, request.resource, signal, this.mcpRevisions.get(request.connectionId)).catch(() => undefined)
-              if (accessToken) this.knownSecrets.push(accessToken)
-            }
-            if (!signal.aborted) await this.write({ type: 'mcp_oauth_token_response', requestId: request.requestId, ...(accessToken ? { accessToken } : {}) }).catch(() => undefined)
-          })()
-          continue
-        }
-        if (event && typeof event === 'object' && 'type' in event && event.type === 'mcp_oauth_required') {
-          const request = mcpOAuthRequiredSchema.parse(event)
-          if (this.mcpBindings.has(request.connectionId)) markMcpSignInRequired(request.connectionId, this.mcpRevisions.get(request.connectionId))
-          continue
-        }
-        if (!validProtocolEvent(event)) throw new Error('Invalid sidecar event.')
-        this.route(event)
-      } catch {
-        const child = this.child
-        this.child = null
-        void child?.kill().catch(() => undefined)
-        this.handleExit(new Error('Pi Durable emitted malformed protocol output.'))
-        return
-      }
+    if (event && typeof event === 'object' && 'type' in event && event.type === 'mcp_oauth_required') {
+      const request = mcpOAuthRequiredSchema.parse(event)
+      if (this.mcpBindings.has(request.connectionId)) markMcpSignInRequired(request.connectionId, this.mcpRevisions.get(request.connectionId))
+      return
     }
+    const type = event && typeof event === 'object' ? (event as { type?: unknown }).type : undefined
+    if (typeof type === 'string' && !isSidecarEventType(type)) {
+      // An event this build does not know is not a protocol violation: drop it, but say so.
+      reportBackgroundError('pi-sidecar', new Error(`Dropped an unknown sidecar event: ${type.slice(0, 64)}`))
+      return
+    }
+    if (!boundedJson(event, SIDECAR_MAX_EVENT_CHARACTERS)) throw new Error('Invalid sidecar event.')
+    this.route(sidecarEventSchema.parse(event) as PiSidecarEvent)
   }
 
   private route(event: PiSidecarEvent): void {
@@ -270,16 +221,16 @@ export class PiSidecarClient {
   }
 
   private write(command: Record<string, unknown>): Promise<void> {
-    const child = this.child
-    if (!child) return Promise.reject(new Error('Pi Durable subprocess is not running.'))
-    return child.write(`${JSON.stringify(command)}\n`).catch((error) => {
+    const process = this.process
+    if (!process) return Promise.reject(new Error('Pi Durable subprocess is not running.'))
+    return process.write(command).catch((error) => {
       throw new Error(`Could not write to Pi Durable: ${message(error)}`)
     })
   }
 
   private handleExit(error: Error): void {
     this.mcpAbort.abort()
-    this.child = null
+    this.detach()
     this.clearAbortTimer()
     for (const listener of this.listeners) listener({ type: 'process_error', error: error.message })
   }
@@ -295,43 +246,8 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function validProtocolEvent(value: unknown): value is PiSidecarEvent {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const event = value as Record<string, unknown>
-  if (!boundedJson(event, STDOUT_LINE_LIMIT) || typeof event.type !== 'string') return false
-  if (event.type === 'ready') return true
-  if (event.type === 'process_error') return typeof event.error === 'string' && event.error.length <= 2_000
-  if (event.type === 'agent_settled') return event.text === undefined || typeof event.text === 'string' && event.text.length <= 100_000
-  if (event.type === 'message_update') return Boolean(event.assistantMessageEvent && typeof event.assistantMessageEvent === 'object')
-  if (event.type === 'tool_execution_start') {
-    return validToolIdentity(event) && boundedJson(event.args, 100_000)
-  }
-  if (event.type === 'tool_execution_end') {
-    return validToolIdentity(event) && boundedJson(event.result, STDOUT_LINE_LIMIT) && (event.isError === undefined || typeof event.isError === 'boolean')
-  }
-  if (event.type === 'extension_progress') {
-    return validToolIdentity(event) && validInstallationId(event.installationId) && extensionProgressSchema.safeParse(event.progress).success
-  }
-  if (event.type === 'extension_log') {
-    const { installationId, extensionId, type: _type, ...entry } = event
-    return validInstallationId(installationId)
-      && typeof extensionId === 'string' && extensionId.length <= 128
-      && extensionLogEntrySchema.safeParse(entry).success
-  }
-  return false
-}
-
 function sanitize(value: string, secrets: readonly string[]): string {
   return secrets.reduce((text, secret) => secret ? text.split(secret).join('[REDACTED]') : text, value)
-}
-
-function validToolIdentity(event: Record<string, unknown>): boolean {
-  return typeof event.toolName === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(event.toolName)
-    && (event.toolCallId === undefined || typeof event.toolCallId === 'string' && event.toolCallId.length <= 128)
-}
-
-function validInstallationId(value: unknown): boolean {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
 }
 
 function boundedJson(value: unknown, maximum: number): boolean {

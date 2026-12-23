@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { McpConnection } from '@forage/agent-runtime'
+import type { McpConnection } from '@forage/agent-contracts'
 import { AgentForm, SkillForm, type SelectorTool } from './AgentEditors'
 import { useSettingsStore } from '../../store/settingsStore'
 import type { AgentDraft, SkillDraft } from '../../agent/definitions'

@@ -22,7 +22,6 @@ import {
   X,
 } from 'lucide-react'
 import { isExtensionSkill } from '../../agent/definitions'
-import { requestSkillRun } from '../../agent/skillRuns'
 import { openExternally } from '../../editor/externalLinks'
 import { appendChildBullet, currentBulletId, findBullet } from '../../editor/outlineModel'
 import {
@@ -145,11 +144,14 @@ export function LinkPeekPane({
   active = true,
   visible = true,
   onOpenRight,
+  onRunSkill,
 }: {
   paneId?: string
   active?: boolean
   visible?: boolean
   onOpenRight?: (href: string) => void
+  /** Starts a skill on a bullet of the outline; Summarize needs it. */
+  onRunSkill?: (request: { skillId: string; invocationNodeId: string; prompt: string }) => void
   paneActions?: React.ReactNode
   editor: Editor | null
   href: string
@@ -389,7 +391,7 @@ export function LinkPeekPane({
     const prompt = `Summarize ${currentHref} into the key points as bullets.`
     const invocationNodeId = appendChildBullet(canonical, target, `/${summarySkill.label} ${prompt}`)
     if (!invocationNodeId) return
-    requestSkillRun({ invocationNodeId, skillLabel: summarySkill.label, prompt })
+    onRunSkill?.({ skillId: summarySkill.id, invocationNodeId, prompt })
   }
 
   const { host, rest } = splitUrl(currentHref)

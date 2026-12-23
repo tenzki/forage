@@ -1,43 +1,100 @@
-use crate::commands::NativeState;
-use crate::persistence::ServerConfiguration;
-use crate::server_transport::PinnedServer;
-use base64::Engine;
-use reqwest::{Method, StatusCode};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
-use tauri::State;
+//! Tauri adapters for the server connection. Each command validates its
+//! arguments, builds a `ServerClient` from managed state and maps the typed
+//! error to the text the frontend has always received.
 
-const MAX_STATUS_BYTES: usize = 64 * 1024;
-const MAX_EVENT_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_AGENT_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+use crate::commands::{blocking, NativeState};
+use crate::errors::{CommandError, ErrorCode};
+use crate::locks::lock;
+use crate::server_client::{
+    ServerClient, MAX_AGENT_RESPONSE_BYTES, MAX_STATUS_BYTES,
+};
+use reqwest::Method;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, State};
+
+fn text(error: impl Into<CommandError>) -> CommandError {
+    error.into()
+}
+
+/// The client for the stored connection. The store is read off the async runtime.
+async fn connected(app: &AppHandle) -> Result<ServerClient, CommandError> {
+    blocking(app, |native| {
+        ServerClient::connect(&native.http_client, &native.event_store).map_err(text)
+    })
+    .await
+}
+
+async fn agent_request(
+    app: &AppHandle,
+    method: Method,
+    suffix: &str,
+    body: Option<Value>,
+    maximum: usize,
+) -> Result<Value, CommandError> {
+    connected(app)
+        .await?
+        .outline_request(method, suffix, body, maximum)
+        .await
+        .map_err(text)
+}
+
+/// In-flight provider connection attempts that the user may cancel, plus
+/// cancellations that arrived before their request registered.
 #[derive(Default)]
-struct ProviderRequests {
+pub struct ProviderRequests(Mutex<ProviderRequestTable>);
+
+#[derive(Default)]
+struct ProviderRequestTable {
     pending: BTreeMap<String, tokio::sync::oneshot::Sender<()>>,
     cancelled: BTreeMap<String, Instant>,
 }
 
-static PROVIDER_REQUESTS: OnceLock<Mutex<ProviderRequests>> = OnceLock::new();
+impl ProviderRequests {
+    const CAPACITY: usize = 32;
+    const CANCELLATION_MEMORY: Duration = Duration::from_secs(30);
 
-fn register_provider_request(id: &str) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
-    let mut requests = PROVIDER_REQUESTS.get_or_init(|| Mutex::new(ProviderRequests::default())).lock().map_err(|_| "provider request registry unavailable")?;
-    requests.cancelled.retain(|_, time| time.elapsed() < Duration::from_secs(30));
-    if requests.cancelled.remove(id).is_some() { return Err("Provider connection cancelled.".to_string()); }
-    if requests.pending.len() >= 32 || requests.pending.contains_key(id) { return Err("provider connection is already busy".to_string()); }
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    requests.pending.insert(id.to_string(), sender);
-    Ok(receiver)
+    fn register(&self, id: &str) -> Result<tokio::sync::oneshot::Receiver<()>, CommandError> {
+        let mut requests = lock(&self.0);
+        requests
+            .cancelled
+            .retain(|_, time| time.elapsed() < Self::CANCELLATION_MEMORY);
+        if requests.cancelled.remove(id).is_some() {
+            return Err(CommandError::new(ErrorCode::Cancelled, "Provider connection cancelled."));
+        }
+        if requests.pending.len() >= Self::CAPACITY || requests.pending.contains_key(id) {
+            return Err(CommandError::new(ErrorCode::Busy, "provider connection is already busy"));
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        requests.pending.insert(id.to_string(), sender);
+        Ok(receiver)
+    }
+
+    fn cancel(&self, id: String) {
+        let mut requests = lock(&self.0);
+        requests
+            .cancelled
+            .retain(|_, time| time.elapsed() < Self::CANCELLATION_MEMORY);
+        if let Some(sender) = requests.pending.remove(&id) {
+            let _ = sender.send(());
+        } else if requests.cancelled.len() < Self::CAPACITY {
+            requests.cancelled.insert(id, Instant::now());
+        }
+    }
+
+    fn finish(&self, id: &str) {
+        lock(&self.0).pending.remove(id);
+    }
 }
 
-struct ProviderRequestGuard(String);
+/// Forgets a registered request when its command ends, however it ends.
+struct ProviderRequestGuard<'a>(&'a ProviderRequests, String);
 
-impl Drop for ProviderRequestGuard {
+impl Drop for ProviderRequestGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut requests) = PROVIDER_REQUESTS.get_or_init(|| Mutex::new(ProviderRequests::default())).lock() {
-            requests.pending.remove(&self.0);
-        }
+        self.0.finish(&self.1);
     }
 }
 
@@ -46,243 +103,101 @@ pub async fn server_enroll(
     state: State<'_, NativeState>,
     origin: String,
     device_token: String,
-) -> Result<Value, String> {
-    if device_token.trim().is_empty() || device_token.len() > 1_024 {
-        return Err("invalid device token".to_string());
-    }
-    let provisional = PinnedServer::parse(&origin, "pending").map_err(|error| error.to_string())?;
-    let status = request_json(
-        &state.http_client,
-        &provisional,
-        None,
-        Method::GET,
-        "/api/v1/status",
-        None,
-        MAX_STATUS_BYTES,
-    )
-    .await?;
-    let instance_id = status
-        .get("instanceId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "server status omitted instanceId".to_string())?;
-    let api_compatible = status
-        .get("apiVersions")
-        .and_then(Value::as_array)
-        .is_some_and(|versions| versions.iter().any(|version| version.as_i64() == Some(1)));
-    let document_compatible =
-        status.get("documentSchemaVersion").and_then(Value::as_i64) == Some(1);
-    if !api_compatible || !document_compatible {
-        return Err("upgrade_required".to_string());
-    }
-    let pinned = PinnedServer::parse(&origin, instance_id).map_err(|error| error.to_string())?;
-    pinned
-        .verify_instance(instance_id)
-        .map_err(|error| error.to_string())?;
-
-    // This device's own outline identity becomes the server's outline. A blank server has
-    // no checkpoint to probe, so claiming is what proves the token is accepted.
-    let outline_id = state
-        .event_store
-        .get_or_create_identity("outline_id", "outline")
-        .map_err(|error| error.to_string())?;
-    let credential_reference = format!("device_{}", uuid::Uuid::new_v4());
-    state
-        .event_store
-        .store_credential(&credential_reference, &device_token)
-        .map_err(|error| error.to_string())?;
-    let configuration = ServerConfiguration {
-        origin: pinned.origin().as_str().trim_end_matches('/').to_string(),
-        instance_id: instance_id.to_string(),
-        credential_reference: credential_reference.clone(),
-        outline_id: outline_id.clone(),
-    };
-    if let Err(error) = state.event_store.set_server_configuration(&configuration) {
-        let _ = state.event_store.remove_credential(&credential_reference);
-        return Err(error.to_string());
-    }
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&device_token),
-        Method::POST,
-        "/api/v1/outlines",
-        Some(json!({ "outlineId": outline_id, "name": "Notes" })),
-        MAX_STATUS_BYTES,
-    )
-    .await?;
-    // Storage mode stays Local until the outline is seeded, so a failed seed is retryable.
-    Ok(status)
+) -> Result<Value, CommandError> {
+    ServerClient::enroll(&state.http_client, &state.event_store, &origin, &device_token)
+        .await
+        .map_err(text)
 }
 
 #[tauri::command]
-pub async fn server_seed_outline(
-    state: State<'_, NativeState>,
-    document_state: Value,
-) -> Result<Value, String> {
-    let (configuration, pinned, token) = connection(&state)?;
-    for asset_id in referenced_asset_ids(&document_state) {
-        upload_asset(&state, &pinned, &token, &asset_id).await?;
-    }
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        Method::PUT,
-        &format!("/api/v1/outlines/{}/seed", configuration.outline_id),
-        Some(json!({ "state": document_state })),
-        MAX_CHECKPOINT_BYTES,
-    )
-    .await
+pub async fn server_seed_outline(app: AppHandle, document_state: Value) -> Result<Value, CommandError> {
+    let client = connected(&app).await?;
+    client
+        .seed_outline(&app.state::<NativeState>().asset_store, document_state)
+        .await
+        .map_err(text)
 }
 
 #[tauri::command]
-pub async fn server_test_connection(state: State<'_, NativeState>) -> Result<Value, String> {
-    let (configuration, pinned, _token) = connection(&state)?;
-    let status = request_json(
-        &state.http_client,
-        &pinned,
-        None,
-        Method::GET,
-        "/api/v1/status",
-        None,
-        MAX_STATUS_BYTES,
-    )
-    .await?;
-    let instance = status
-        .get("instanceId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "server status omitted instanceId".to_string())?;
-    pinned
-        .verify_instance(instance)
-        .map_err(|error| error.to_string())?;
-    if instance != configuration.instance_id {
-        return Err("server instance changed".to_string());
-    }
-    Ok(status)
+pub async fn server_test_connection(app: AppHandle) -> Result<Value, CommandError> {
+    connected(&app).await?.test_connection().await.map_err(text)
 }
 
 #[tauri::command]
-pub async fn server_checkpoint(state: State<'_, NativeState>) -> Result<Value, String> {
-    let (configuration, pinned, token) = connection(&state)?;
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        Method::GET,
-        &format!("/api/v1/outlines/{}/checkpoint", configuration.outline_id),
-        None,
-        MAX_CHECKPOINT_BYTES,
-    )
-    .await
+pub async fn server_checkpoint(app: AppHandle) -> Result<Value, CommandError> {
+    connected(&app).await?.checkpoint().await.map_err(text)
 }
 
 #[tauri::command]
 pub async fn server_pull_events(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     after_revision: i64,
     limit: i64,
-) -> Result<Value, String> {
-    let (configuration, pinned, token) = connection(&state)?;
-    let response = request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        Method::GET,
-        &format!(
-            "/api/v1/outlines/{}/events?afterRevision={}&limit={}",
-            configuration.outline_id,
-            after_revision.max(0),
-            limit.clamp(1, 100),
-        ),
-        None,
-        MAX_EVENT_RESPONSE_BYTES,
-    )
-    .await?;
-    for asset_id in referenced_asset_ids(response.get("events").unwrap_or(&Value::Null)) {
-        if state.asset_store.read_verified(&asset_id).is_err() {
-            download_asset(&state, &pinned, &token, &asset_id).await?;
-        }
-    }
-    Ok(response)
+) -> Result<Value, CommandError> {
+    let client = connected(&app).await?;
+    client
+        .pull_events(&app.state::<NativeState>().asset_store, after_revision, limit)
+        .await
+        .map_err(text)
 }
 
 #[tauri::command]
 pub async fn server_push_events(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     base_revision: i64,
     events: Vec<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     if events.is_empty() || events.len() > 100 {
-        return Err("event batch must contain 1 to 100 events".to_string());
+        return Err(CommandError::invalid_argument("event batch must contain 1 to 100 events"));
     }
-    let (configuration, pinned, token) = connection(&state)?;
-    for asset_id in referenced_asset_ids(&Value::Array(events.clone())) {
-        upload_asset(&state, &pinned, &token, &asset_id).await?;
-    }
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        Method::POST,
-        &format!("/api/v1/outlines/{}/events", configuration.outline_id),
-        Some(json!({ "baseRevision": base_revision, "events": events })),
-        MAX_EVENT_RESPONSE_BYTES,
-    )
+    let client = connected(&app).await?;
+    client
+        .push_events(&app.state::<NativeState>().asset_store, base_revision, events)
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn server_upload_asset(app: AppHandle, asset_id: String) -> Result<Value, CommandError> {
+    let client = connected(&app).await?;
+    client
+        .upload_asset(&app.state::<NativeState>().asset_store, &asset_id)
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn server_download_asset(app: AppHandle, asset_id: String) -> Result<Value, CommandError> {
+    let client = connected(&app).await?;
+    client
+        .download_asset(&app.state::<NativeState>().asset_store, &asset_id)
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn server_disconnect(app: AppHandle) -> Result<(), CommandError> {
+    let disconnected_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(CommandError::internal)?
+        .as_millis();
+    blocking(&app, move |native| {
+        native
+            .event_store
+            .remove_server_connection(|configuration| {
+                json!({
+                    "version": 1,
+                    "origin": configuration.origin,
+                    "instanceId": configuration.instance_id,
+                    "outlineId": configuration.outline_id,
+                    "disconnectedAtEpochMs": disconnected_at,
+                })
+                .to_string()
+            })
+            .map(|_| ())
+            .map_err(text)
+    })
     .await
-}
-
-#[tauri::command]
-pub async fn server_upload_asset(
-    state: State<'_, NativeState>,
-    asset_id: String,
-) -> Result<Value, String> {
-    let (_configuration, pinned, token) = connection(&state)?;
-    upload_asset(&state, &pinned, &token, &asset_id).await
-}
-
-#[tauri::command]
-pub async fn server_download_asset(
-    state: State<'_, NativeState>,
-    asset_id: String,
-) -> Result<Value, String> {
-    let (_configuration, pinned, token) = connection(&state)?;
-    download_asset(&state, &pinned, &token, &asset_id).await
-}
-
-#[tauri::command]
-pub fn server_disconnect(state: State<'_, NativeState>) -> Result<(), String> {
-    if let Some(configuration) = state
-        .event_store
-        .server_configuration()
-        .map_err(|error| error.to_string())?
-    {
-        let remembered = json!({
-            "version": 1,
-            "origin": configuration.origin,
-            "instanceId": configuration.instance_id,
-            "outlineId": configuration.outline_id,
-            "disconnectedAtEpochMs": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|error| error.to_string())?
-                .as_millis(),
-        });
-        state
-            .event_store
-            .set_app_configuration_value("remembered_server_identity", &remembered.to_string())
-            .map_err(|error| error.to_string())?;
-        state
-            .event_store
-            .remove_credential(&configuration.credential_reference)
-            .map_err(|error| error.to_string())?;
-    }
-    state
-        .event_store
-        .clear_server_configuration()
-        .map_err(|error| error.to_string())?;
-    state
-        .event_store
-        .set_storage_mode(crate::persistence::StorageMode::Local)
-        .map_err(|error| error.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -294,32 +209,29 @@ pub struct ServerConnectionInfo {
 }
 
 #[tauri::command]
-pub fn server_connection_info(
-    state: State<'_, NativeState>,
-) -> Result<Option<ServerConnectionInfo>, String> {
-    Ok(state
-        .event_store
-        .server_configuration()
-        .map_err(|error| error.to_string())?
-        .map(|configuration| ServerConnectionInfo {
-            origin: configuration.origin,
-            instance_id: configuration.instance_id,
-            outline_id: configuration.outline_id,
-        }))
+pub async fn server_connection_info(
+    app: AppHandle,
+) -> Result<Option<ServerConnectionInfo>, CommandError> {
+    blocking(&app, |native| {
+        Ok::<_, CommandError>(native
+            .event_store
+            .server_configuration()
+            .map_err(text)?
+            .map(|configuration| ServerConnectionInfo {
+                origin: configuration.origin,
+                instance_id: configuration.instance_id,
+                outline_id: configuration.outline_id,
+            }))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn server_agent_configuration(state: State<'_, NativeState>) -> Result<Value, String> {
-    let (configuration, pinned, token) = connection(&state)?;
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
+pub async fn server_agent_configuration(app: AppHandle) -> Result<Value, CommandError> {
+    agent_request(
+        &app,
         Method::GET,
-        &format!(
-            "/api/v1/outlines/{}/agent-configuration",
-            configuration.outline_id
-        ),
+        "agent-configuration",
         None,
         MAX_AGENT_RESPONSE_BYTES,
     )
@@ -328,11 +240,11 @@ pub async fn server_agent_configuration(state: State<'_, NativeState>) -> Result
 
 #[tauri::command]
 pub async fn server_agent_publish_configuration(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     request: Value,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::PUT,
         "agent-configuration",
         Some(request),
@@ -342,36 +254,36 @@ pub async fn server_agent_publish_configuration(
 }
 
 #[tauri::command]
-pub async fn server_agent_compute_profile(state: State<'_, NativeState>) -> Result<Value, String> {
-    agent_request(&state, Method::GET, "compute-profile", None, MAX_STATUS_BYTES).await
+pub async fn server_agent_compute_profile(app: AppHandle) -> Result<Value, CommandError> {
+    agent_request(&app, Method::GET, "compute-profile", None, MAX_STATUS_BYTES).await
 }
 
 #[tauri::command]
-pub async fn server_mcp_inventory(state: State<'_, NativeState>) -> Result<Value, String> {
-    agent_request(&state, Method::GET, "mcp-inventory", None, MAX_AGENT_RESPONSE_BYTES).await
+pub async fn server_mcp_inventory(app: AppHandle) -> Result<Value, CommandError> {
+    agent_request(&app, Method::GET, "mcp-inventory", None, MAX_AGENT_RESPONSE_BYTES).await
 }
 
 #[tauri::command]
 pub async fn server_agent_publish_compute_profile(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     request: Value,
-) -> Result<Value, String> {
-    agent_request(&state, Method::PUT, "compute-profile", Some(request), MAX_STATUS_BYTES).await
+) -> Result<Value, CommandError> {
+    agent_request(&app, Method::PUT, "compute-profile", Some(request), MAX_STATUS_BYTES).await
 }
 
 #[tauri::command]
-pub async fn server_agent_readiness(state: State<'_, NativeState>) -> Result<Value, String> {
-    agent_request(&state, Method::GET, "readiness", None, MAX_STATUS_BYTES).await
+pub async fn server_agent_readiness(app: AppHandle) -> Result<Value, CommandError> {
+    agent_request(&app, Method::GET, "readiness", None, MAX_STATUS_BYTES).await
 }
 
 #[tauri::command]
 pub async fn server_outline_search(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     query: String,
     limit: i64,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     if query.len() > 500 {
-        return Err("search query is too long".to_string());
+        return Err(CommandError::invalid_argument("search query is too long"));
     }
     let endpoint = {
         let mut encoded = url::form_urlencoded::Serializer::new(String::new());
@@ -380,7 +292,7 @@ pub async fn server_outline_search(
         format!("search?{}", encoded.finish())
     };
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &endpoint,
         None,
@@ -389,9 +301,9 @@ pub async fn server_outline_search(
 }
 
 #[tauri::command]
-pub async fn server_agent_automation(state: State<'_, NativeState>) -> Result<Value, String> {
+pub async fn server_agent_automation(app: AppHandle) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::GET,
         "agent-automation",
         None,
@@ -402,11 +314,11 @@ pub async fn server_agent_automation(state: State<'_, NativeState>) -> Result<Va
 
 #[tauri::command]
 pub async fn server_agent_publish_automation(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     request: Value,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::PUT,
         "agent-automation",
         Some(request),
@@ -417,62 +329,99 @@ pub async fn server_agent_publish_automation(
 
 #[tauri::command]
 pub async fn server_agent_enroll_api_key(
-    state: State<'_, NativeState>,
+    app: AppHandle,
+    provider_requests: State<'_, ProviderRequests>,
     request: Value,
     request_id: Option<String>,
-) -> Result<Value, String> {
-    let operation = agent_request(&state, Method::POST, "agent-credentials/api-key", Some(request), MAX_STATUS_BYTES);
-    let Some(id) = request_id else { return operation.await; };
+) -> Result<Value, CommandError> {
+    let operation = agent_request(
+        &app,
+        Method::POST,
+        "agent-credentials/api-key",
+        Some(request),
+        MAX_STATUS_BYTES,
+    );
+    let Some(id) = request_id else {
+        return operation.await;
+    };
     validate_agent_id(&id)?;
-    let receiver = register_provider_request(&id)?;
-    let _guard = ProviderRequestGuard(id);
+    let receiver = provider_requests.register(&id)?;
+    let _guard = ProviderRequestGuard(&provider_requests, id);
     tokio::select! {
         biased;
-        _ = receiver => Err("Provider connection cancelled.".to_string()),
+        _ = receiver => Err(CommandError::new(ErrorCode::Cancelled, "Provider connection cancelled.")),
         result = operation => result,
     }
 }
 
 #[tauri::command]
-pub fn server_agent_cancel_provider_connection(request_id: String) -> Result<(), String> {
+pub fn server_agent_cancel_provider_connection(
+    provider_requests: State<'_, ProviderRequests>,
+    request_id: String,
+) -> Result<(), CommandError> {
     validate_agent_id(&request_id)?;
-    let mut requests = PROVIDER_REQUESTS.get_or_init(|| Mutex::new(ProviderRequests::default())).lock().map_err(|_| "provider request registry unavailable")?;
-    requests.cancelled.retain(|_, time| time.elapsed() < Duration::from_secs(30));
-    if let Some(sender) = requests.pending.remove(&request_id) { let _ = sender.send(()); }
-    else if requests.cancelled.len() < 32 { requests.cancelled.insert(request_id, Instant::now()); }
+    provider_requests.cancel(request_id);
     Ok(())
 }
 
 #[cfg(test)]
 mod provider_connection_tests {
-    use super::{register_provider_request, server_agent_cancel_provider_connection, ProviderRequestGuard};
+    use super::{ProviderRequestGuard, ProviderRequests};
 
     #[test]
     fn cancels_before_registration_and_while_pending() {
-        server_agent_cancel_provider_connection("provider-cancel-before".to_string()).unwrap();
-        assert!(register_provider_request("provider-cancel-before").is_err());
-        let mut receiver = register_provider_request("provider-cancel-during").unwrap();
-        assert!(register_provider_request("provider-cancel-during").is_err());
-        server_agent_cancel_provider_connection("provider-cancel-during".to_string()).unwrap();
+        let requests = ProviderRequests::default();
+        requests.cancel("provider-cancel-before".to_string());
+        assert!(requests.register("provider-cancel-before").is_err());
+        let mut receiver = requests.register("provider-cancel-during").unwrap();
+        assert!(requests.register("provider-cancel-during").is_err());
+        requests.cancel("provider-cancel-during".to_string());
         assert!(receiver.try_recv().is_ok());
     }
 
     #[test]
     fn removes_registry_entries_when_the_request_finishes() {
-        let _receiver = register_provider_request("provider-finished").unwrap();
-        drop(ProviderRequestGuard("provider-finished".to_string()));
-        assert!(register_provider_request("provider-finished").is_ok());
-        drop(ProviderRequestGuard("provider-finished".to_string()));
+        let requests = ProviderRequests::default();
+        let _receiver = requests.register("provider-finished").unwrap();
+        drop(ProviderRequestGuard(&requests, "provider-finished".to_string()));
+        assert!(requests.register("provider-finished").is_ok());
+    }
+
+    #[test]
+    fn refusals_carry_cancelled_and_busy_codes_with_the_existing_text() {
+        use crate::errors::ErrorCode;
+        let requests = ProviderRequests::default();
+        requests.cancel("provider-cancelled".to_string());
+        let cancelled = requests.register("provider-cancelled").unwrap_err();
+        assert_eq!(cancelled.code, ErrorCode::Cancelled);
+        assert_eq!(cancelled.message, "Provider connection cancelled.");
+
+        let _receiver = requests.register("provider-busy").unwrap();
+        let busy = requests.register("provider-busy").unwrap_err();
+        assert_eq!(busy.code, ErrorCode::Busy);
+        assert_eq!(busy.message, "provider connection is already busy");
+
+        let invalid = super::validate_agent_id("bad id").unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidArgument);
+        assert_eq!(invalid.message, "invalid agent identifier");
+    }
+
+    #[test]
+    fn separate_registries_do_not_share_requests() {
+        let first = ProviderRequests::default();
+        let second = ProviderRequests::default();
+        let _receiver = first.register("provider-shared-id").unwrap();
+        assert!(second.register("provider-shared-id").is_ok());
     }
 }
 
 #[tauri::command]
 pub async fn server_agent_import_credential(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     request: Value,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::POST,
         "agent-credentials/import",
         Some(request),
@@ -483,10 +432,10 @@ pub async fn server_agent_import_credential(
 
 #[tauri::command]
 pub async fn server_agent_start_device_authorization(
-    state: State<'_, NativeState>,
-) -> Result<Value, String> {
+    app: AppHandle,
+) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::POST,
         "agent-credentials/chatgpt/device",
         Some(json!({})),
@@ -497,12 +446,12 @@ pub async fn server_agent_start_device_authorization(
 
 #[tauri::command]
 pub async fn server_agent_poll_device_authorization(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     authorization_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&authorization_id)?;
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &format!("agent-device-authorizations/{authorization_id}"),
         None,
@@ -513,12 +462,12 @@ pub async fn server_agent_poll_device_authorization(
 
 #[tauri::command]
 pub async fn server_agent_credential(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     credential_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&credential_id)?;
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &format!("agent-credentials/{credential_id}"),
         None,
@@ -528,18 +477,18 @@ pub async fn server_agent_credential(
 }
 
 #[tauri::command]
-pub async fn server_agent_credentials(state: State<'_, NativeState>) -> Result<Value, String> {
-    agent_request(&state, Method::GET, "agent-credentials", None, MAX_STATUS_BYTES).await
+pub async fn server_agent_credentials(app: AppHandle) -> Result<Value, CommandError> {
+    agent_request(&app, Method::GET, "agent-credentials", None, MAX_STATUS_BYTES).await
 }
 
 #[tauri::command]
 pub async fn server_agent_disconnect_credential(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     credential_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&credential_id)?;
     agent_request(
-        &state,
+        &app,
         Method::DELETE,
         &format!("agent-credentials/{credential_id}"),
         None,
@@ -550,36 +499,35 @@ pub async fn server_agent_disconnect_credential(
 
 #[tauri::command]
 pub async fn server_agent_invoke(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     request: Value,
     idempotency_key: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     if idempotency_key.trim().is_empty() || idempotency_key.len() > 255 {
-        return Err("invalid idempotency key".to_string());
+        return Err(CommandError::invalid_argument("invalid idempotency key"));
     }
-    let (configuration, pinned, token) = connection(&state)?;
-    request_json_with_idempotency(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        Method::POST,
-        &format!("/api/v1/outlines/{}/agent-runs", configuration.outline_id),
-        Some(request),
-        MAX_AGENT_RESPONSE_BYTES,
-        Some(&idempotency_key),
-    )
-    .await
+    connected(&app)
+        .await?
+        .outline_request_with_idempotency(
+            Method::POST,
+            "agent-runs",
+            Some(request),
+            MAX_AGENT_RESPONSE_BYTES,
+            Some(&idempotency_key),
+        )
+        .await
+        .map_err(text)
 }
 
 #[tauri::command]
 pub async fn server_agent_runs(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     cursor: Option<String>,
     limit: i64,
     status: Option<String>,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     if cursor.as_ref().is_some_and(|value| value.len() > 512) {
-        return Err("invalid run cursor".to_string());
+        return Err(CommandError::invalid_argument("invalid run cursor"));
     }
     if status.as_ref().is_some_and(|value| {
         value.len() > 32
@@ -587,7 +535,7 @@ pub async fn server_agent_runs(
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
     }) {
-        return Err("invalid run status".to_string());
+        return Err(CommandError::invalid_argument("invalid run status"));
     }
     let endpoint = {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -601,7 +549,7 @@ pub async fn server_agent_runs(
         format!("agent-runs?{}", query.finish())
     };
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &endpoint,
         None,
@@ -612,12 +560,12 @@ pub async fn server_agent_runs(
 
 #[tauri::command]
 pub async fn server_agent_run(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     run_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&run_id)?;
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &format!("agent-runs/{run_id}"),
         None,
@@ -628,14 +576,14 @@ pub async fn server_agent_run(
 
 #[tauri::command]
 pub async fn server_agent_activity(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     run_id: String,
     after_sequence: i64,
     limit: i64,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&run_id)?;
     agent_request(
-        &state,
+        &app,
         Method::GET,
         &format!(
             "agent-runs/{run_id}/activity?afterSequence={}&limit={}",
@@ -650,12 +598,12 @@ pub async fn server_agent_activity(
 
 #[tauri::command]
 pub async fn server_agent_cancel(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     run_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&run_id)?;
     agent_request(
-        &state,
+        &app,
         Method::POST,
         &format!("agent-runs/{run_id}/cancel"),
         Some(json!({})),
@@ -666,9 +614,9 @@ pub async fn server_agent_cancel(
 
 /// Delete the outline's finished calls and their stored transcripts on the server.
 #[tauri::command]
-pub async fn server_agent_clear_history(state: State<'_, NativeState>) -> Result<Value, String> {
+pub async fn server_agent_clear_history(app: AppHandle) -> Result<Value, CommandError> {
     agent_request(
-        &state,
+        &app,
         Method::POST,
         "agent-runs/clear-history",
         Some(json!({})),
@@ -679,12 +627,12 @@ pub async fn server_agent_clear_history(state: State<'_, NativeState>) -> Result
 
 #[tauri::command]
 pub async fn server_agent_retry(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     run_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&run_id)?;
     agent_request(
-        &state,
+        &app,
         Method::POST,
         &format!("agent-runs/{run_id}/retry"),
         Some(json!({})),
@@ -695,14 +643,14 @@ pub async fn server_agent_retry(
 
 #[tauri::command]
 pub async fn server_agent_place(
-    state: State<'_, NativeState>,
+    app: AppHandle,
     run_id: String,
     target_node_id: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     validate_agent_id(&run_id)?;
     validate_agent_id(&target_node_id)?;
     agent_request(
-        &state,
+        &app,
         Method::POST,
         &format!("agent-runs/{run_id}/place"),
         Some(json!({ "targetNodeId": target_node_id })),
@@ -710,239 +658,21 @@ pub async fn server_agent_place(
     ).await
 }
 
-fn validate_agent_id(value: &str) -> Result<(), String> {
+fn validate_agent_id(value: &str) -> Result<(), CommandError> {
     if value.is_empty()
         || value.len() > 128
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
     {
-        Err("invalid agent identifier".to_string())
+        Err(CommandError::invalid_argument("invalid agent identifier"))
     } else {
         Ok(())
     }
 }
 
-async fn agent_request(
-    state: &State<'_, NativeState>,
-    method: Method,
-    suffix: &str,
-    body: Option<Value>,
-    maximum: usize,
-) -> Result<Value, String> {
-    if suffix.starts_with('/') || suffix.contains("..") {
-        return Err("invalid agent endpoint".to_string());
-    }
-    let (configuration, pinned, token) = connection(state)?;
-    request_json(
-        &state.http_client,
-        &pinned,
-        Some(&token),
-        method,
-        &format!("/api/v1/outlines/{}/{}", configuration.outline_id, suffix),
-        body,
-        maximum,
-    )
-    .await
-}
 
-pub(crate) fn connection(
-    state: &State<'_, NativeState>,
-) -> Result<(ServerConfiguration, PinnedServer, String), String> {
-    let configuration = state
-        .event_store
-        .server_configuration()
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "server mode is not configured".to_string())?;
-    let pinned = PinnedServer::parse(&configuration.origin, &configuration.instance_id)
-        .map_err(|error| error.to_string())?;
-    let token = state
-        .event_store
-        .load_credential(&configuration.credential_reference)
-        .map_err(|error| error.to_string())?;
-    Ok((configuration, pinned, token))
-}
-
-async fn upload_asset(
-    state: &State<'_, NativeState>,
-    pinned: &PinnedServer,
-    token: &str,
-    asset_id: &str,
-) -> Result<Value, String> {
-    let metadata = state
-        .asset_store
-        .metadata_for(asset_id)
-        .map_err(|error| error.to_string())?;
-    let initiation = request_json(
-        &state.http_client, pinned, Some(token), Method::POST, "/api/v1/assets/initiate",
-        Some(json!({ "assetId": metadata.asset_id, "mediaType": metadata.media_type, "byteSize": metadata.byte_size })),
-        MAX_STATUS_BYTES,
-    ).await?;
-    if initiation.get("status").and_then(Value::as_str) == Some("complete") {
-        return Ok(initiation);
-    }
-    let bytes = state
-        .asset_store
-        .read_verified(asset_id)
-        .map_err(|error| error.to_string())?;
-    request_json(
-        &state.http_client,
-        pinned,
-        Some(token),
-        Method::POST,
-        &format!("/api/v1/assets/{asset_id}/complete"),
-        Some(json!({
-            "mediaType": metadata.media_type,
-            "byteSize": metadata.byte_size,
-            "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
-        })),
-        MAX_STATUS_BYTES,
-    )
-    .await
-}
-
-async fn download_asset(
-    state: &State<'_, NativeState>,
-    pinned: &PinnedServer,
-    token: &str,
-    asset_id: &str,
-) -> Result<Value, String> {
-    let response = request_json(
-        &state.http_client,
-        pinned,
-        Some(token),
-        Method::GET,
-        &format!("/api/v1/assets/{asset_id}"),
-        None,
-        8 * 1024 * 1024,
-    )
-    .await?;
-    let encoded = response
-        .get("bytesBase64")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "asset response omitted bytes".to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| "asset response contained invalid base64".to_string())?;
-    let media_type = response
-        .get("mediaType")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "asset response omitted media type".to_string())?;
-    let stored = state
-        .asset_store
-        .ingest(&bytes, Some(media_type))
-        .map_err(|error| error.to_string())?;
-    if stored.asset_id != asset_id {
-        return Err("downloaded asset hash did not match its identifier".to_string());
-    }
-    Ok(
-        json!({ "assetId": stored.asset_id, "mediaType": stored.media_type, "byteSize": stored.byte_size }),
-    )
-}
-
-fn referenced_asset_ids(value: &Value) -> BTreeSet<String> {
-    fn visit(value: &Value, result: &mut BTreeSet<String>) {
-        match value {
-            Value::Array(values) => values.iter().for_each(|value| visit(value, result)),
-            Value::Object(values) => {
-                for (key, value) in values {
-                    if key == "assetId" {
-                        if let Some(asset_id) = value.as_str() {
-                            result.insert(asset_id.to_string());
-                        }
-                    } else {
-                        visit(value, result);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut result = BTreeSet::new();
-    visit(value, &mut result);
-    result
-}
-
-async fn request_json(
-    client: &reqwest::Client,
-    server: &PinnedServer,
-    bearer_token: Option<&str>,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
-    max_response_bytes: usize,
-) -> Result<Value, String> {
-    request_json_with_idempotency(
-        client,
-        server,
-        bearer_token,
-        method,
-        path,
-        body,
-        max_response_bytes,
-        None,
-    )
-    .await
-}
-
-async fn request_json_with_idempotency(
-    client: &reqwest::Client,
-    server: &PinnedServer,
-    bearer_token: Option<&str>,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
-    max_response_bytes: usize,
-    idempotency_key: Option<&str>,
-) -> Result<Value, String> {
-    let url = server.endpoint(path).map_err(|error| error.to_string())?;
-    let mut request = client.request(method, url);
-    if let Some(token) = bearer_token {
-        request = request.bearer_auth(token);
-    }
-    if let Some(key) = idempotency_key {
-        request = request.header("Idempotency-Key", key);
-    }
-    if let Some(value) = body {
-        request = request.json(&value);
-    }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| format!("server unavailable: {error}"))?;
-    server
-        .verify_response_url(response.url().as_str())
-        .map_err(|error| error.to_string())?;
-    if response.status() == StatusCode::UNAUTHORIZED {
-        return Err("authentication_required".to_string());
-    }
-    if response.status() == StatusCode::UPGRADE_REQUIRED {
-        return Err("upgrade_required".to_string());
-    }
-    let status = response.status();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        if bytes.len() + chunk.len() > max_response_bytes {
-            return Err("server response exceeded the allowed size".to_string());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "server returned invalid JSON".to_string())?;
-    interpret_response(status.as_u16(), value)
-}
-
+/// Kept for callers that expect the command error text.
 pub fn interpret_response(status: u16, value: Value) -> Result<Value, String> {
-    let rebase_signal = status == 409 && value.get("error").is_none();
-    if (status < 200 || status >= 300) && !rebase_signal {
-        let code = value
-            .pointer("/error/code")
-            .and_then(Value::as_str)
-            .unwrap_or("server_error");
-        return Err(match value.pointer("/error/message").and_then(Value::as_str) {
-            Some(message) => format!("{code}: {message}"),
-            None => code.to_string(),
-        });
-    }
-    Ok(value)
+    crate::server_client::interpret_response(status, value).map_err(|error| error.to_string())
 }

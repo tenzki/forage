@@ -29,6 +29,7 @@ import {
   setZoom,
   toggleCollapsed,
 } from './outlinerUi'
+import { remoteMeta } from './transactionMeta'
 
 const desktopStyles = readFileSync(resolve(process.cwd(), 'apps/desktop/src/style.css'), 'utf8')
 
@@ -690,7 +691,7 @@ describe('Workflowy-style outline interactions', () => {
     })
     const transaction = editor.state.tr
       .replaceWith(0, editor.state.doc.content.size, replacement.content)
-      .setMeta('forageRemote', true)
+      .setMeta(remoteMeta.key, true)
     editor.view.dispatch(transaction)
 
     expect(collectBullets(editor.state.doc).find((entry) => entry.id === 'daily')?.text)
@@ -704,7 +705,7 @@ describe('Workflowy-style outline interactions', () => {
       editor.view.dispatch(editor.state.tr.insertText('blocked', 3))
       expect(editor.state.doc.eq(before)).toBe(true)
 
-      editor.view.dispatch(editor.state.tr.insertText('remote', 3).setMeta('forageRemote', true))
+      editor.view.dispatch(editor.state.tr.insertText('remote', 3).setMeta(remoteMeta.key, true))
       expect(editor.state.doc.textContent).toContain('remote')
     } finally {
       setEditorMutationLocked(editor, false)

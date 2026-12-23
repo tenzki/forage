@@ -12,14 +12,14 @@ fn main() {
         std::env::var("FORAGE_ONBOARDING_RUN_ID").unwrap()
     );
     let app=tauri::Builder::default()
-      .manage(forage_lib::commands::NativeState {event_store:forage_lib::persistence::EventStore::open(root.join("events.sqlite3")).unwrap(),asset_store:forage_lib::assets::AssetStore::new(root.join("assets")).unwrap(),agent_sessions_dir:root.join("agent-sessions"),http_client:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()})
-      .manage(forage_lib::page_peek::PageRegistry::default()).manage(forage_lib::server_stream::ServerStreamState::default())
       .invoke_handler(forage_lib::invoke_handler)
       .plugin(tauri_plugin_store::Builder::new().build()).plugin(tauri_plugin_http::init()).plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_shell::init()).plugin(tauri_plugin_dialog::init())
-      .setup(|app| {
+      .setup(move |app| {
+        // The same native state the application manages, in an isolated directory.
+        forage_lib::bootstrap::manage_native_state(app, &root)?;
         let window=WindowBuilder::new(app,"main").title("Forage — integrated onboarding verification").inner_size(960.0,760.0).build()?;
         window.add_child(WebviewBuilder::new("main",WebviewUrl::App("verify/onboarding.html".into())).initialization_script("window.verifyErrors=[];addEventListener('error',e=>verifyErrors.push(e.message));addEventListener('unhandledrejection',e=>verifyErrors.push(String(e.reason)))"),LogicalPosition::new(0.0,0.0),LogicalSize::new(960.0,760.0))?;
-        forage_lib::shortcuts_key::install(app.handle());
+        forage_lib::page::shortcuts::install(app.handle());
         let app=app.handle().clone();
         tauri::async_runtime::spawn(async move {
           let result=tokio::time::timeout(std::time::Duration::from_secs(180),verification::run(&app)).await;
@@ -36,50 +36,17 @@ fn main() {
     panic!("macOS integration verification required")
 }
 #[cfg(target_os = "macos")]
+#[path = "support/mod.rs"]
+mod support;
+#[cfg(target_os = "macos")]
 mod verification {
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSError, NSString};
+    use crate::support::{javascript};
+    use objc2_foundation::NSString;
     use objc2_web_kit::WKWebView;
     use serde_json::{json, Value};
     use std::time::Duration;
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot;
-    async fn javascript(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
-        let view = app.get_webview(label).ok_or("Missing native page")?;
-        let script = format!("JSON.stringify({script})");
-        let (done, received) = oneshot::channel();
-        view.with_webview(move |platform| {
-            // Callback may only be called once, and never outlives its channel.
-            let done = std::cell::Cell::new(Some(done));
-            let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                let result = if !error.is_null() || value.is_null() {
-                    Err("WebKit JavaScript evaluation failed".to_string())
-                } else {
-                    // SAFETY: JSON.stringify returns an NSString through WebKit's
-                    // completion callback. This fixture never returns another type.
-                    let text = unsafe { &*value.cast::<NSString>() }.to_string();
-                    serde_json::from_str(&text).map_err(|error| error.to_string())
-                };
-                if let Some(done) = done.take() {
-                    let _ = done.send(result);
-                }
-            });
-            // SAFETY: with_webview runs on the main thread with a live WKWebView.
-            unsafe {
-                let web = &*platform.inner().cast::<WKWebView>();
-                web.evaluateJavaScript_completionHandler(
-                    &NSString::from_str(&script),
-                    Some(&callback),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())?;
-        tokio::time::timeout(Duration::from_secs(5), received)
-            .await
-            .map_err(|_| "JavaScript evaluation timed out".to_string())?
-            .map_err(|_| "JavaScript evaluation callback dropped".to_string())?
-    }
 
     async fn call(app: &AppHandle, expr: &str) -> Result<Value, String> {
         println!("ONBOARDING_CHECK {expr}");

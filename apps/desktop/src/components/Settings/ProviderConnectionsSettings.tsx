@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '../../native/opener'
 import { Plus } from 'lucide-react'
-import { MODEL_PROVIDERS, type ModelProvider, type ProviderCapability } from '@forage/agent-runtime'
+import { MODEL_PROVIDERS, type ModelProvider, type ProviderCapability } from '@forage/agent-contracts'
 import type { CredentialMetadata } from '@forage/protocol'
 import { getProviderCapabilities } from '@forage/pi-runtime/provider-catalog'
 import { TauriServerAgentTransport } from '../../agent/serverExecutor'
@@ -12,6 +11,7 @@ import { Button } from '../ui/Button'
 import { Field, Input, Select } from '../ui/Field'
 import { ConfirmButton } from './ConfirmButton'
 import { useSettingsNavigation } from './settingsNavigation'
+import { useStorageMode } from './useStorageMode'
 
 const localCapabilities = getProviderCapabilities(MODEL_PROVIDERS.map((provider) => provider.id))
 const transport = new TauriServerAgentTransport()
@@ -22,9 +22,8 @@ export function ProviderConnectionsSettings({ environmentRevision = 0 }: { envir
   const localAccounts = useSettingsStore((state) => state.localCredentials)
   const localCompute = useSettingsStore((state) => state.localCompute)
   const loaded = useSettingsStore((state) => state.isLoaded)
-  const [mode, setMode] = useState<'local' | 'server' | null>(null)
   const [accounts, setAccounts] = useState<CredentialMetadata[]>([])
-  const [capabilities, setCapabilities] = useState<ProviderCapability[] | undefined>()
+  const [serverCapabilities, setCapabilities] = useState<ProviderCapability[] | undefined>()
   const [profile, setProfile] = useState<Profile | null>(null)
   const [provider, setProvider] = useState<ModelProvider | ''>('')
   const [model, setModel] = useState('')
@@ -61,10 +60,10 @@ export function ProviderConnectionsSettings({ environmentRevision = 0 }: { envir
     setProfile(current)
   }
 
+  const storage = useStorageMode(`${environmentRevision}:${refreshRevision}`, loaded)
   useEffect(() => {
     controller.current?.abort()
     environment.current += 1
-    setMode(null)
     setCapabilities(undefined)
     setAccounts([])
     setProfile(null)
@@ -74,16 +73,22 @@ export function ProviderConnectionsSettings({ environmentRevision = 0 }: { envir
     setProvider('')
     setModel('')
     setError(null)
-    let active = true
-    if (loaded) void invoke<'local' | 'server'>('event_store_storage_mode').then(async (value) => {
-      if (!active) return
-      if (value !== 'local' && value !== 'server') throw new Error('Compute environment is unavailable.')
-      setMode(value)
-      if (value === 'server') await refreshServer()
-      else setCapabilities(localCapabilities)
-    }).catch(() => { if (active) setError('Could not load this environment’s provider connections. Retry after restoring the connection.') })
-    return () => { active = false; environment.current += 1; controller.current?.abort() }
+    return () => { environment.current += 1; controller.current?.abort() }
   }, [loaded, environmentRevision, refreshRevision])
+
+  // Declared after the reset above so a server inventory is applied to the cleared state.
+  useEffect(() => {
+    if (storage.status === 'loading') return
+    let active = true
+    const unavailable = () => { if (active) setError('Could not load this environment’s provider connections. Retry after restoring the connection.') }
+    if (storage.status === 'unavailable') unavailable()
+    else if (storage.mode === 'server') void refreshServer().catch(unavailable)
+    return () => { active = false }
+  }, [storage])
+
+  // Null while the mode is being read. Local capabilities are fixed; a server reports its own.
+  const mode = storage.mode
+  const capabilities = mode === 'local' ? localCapabilities : serverCapabilities
 
   const inventory = mode === 'local' ? localAccounts : accounts
   const selected = mode === 'local' ? localCompute : profile

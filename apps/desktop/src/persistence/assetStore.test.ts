@@ -26,4 +26,19 @@ describe('native asset repository', () => {
     })).rejects.toThrow(/invalid generated image/i)
     expect(invoke).not.toHaveBeenCalled()
   })
+
+  it('reads asset bytes as binary and metadata separately', async () => {
+    const assetId = 'b'.repeat(64)
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    invoke.mockImplementation(async (command: string) => (
+      command === 'asset_metadata' ? { assetId, mediaType: 'image/png', byteSize: png.byteLength } : png.buffer
+    ))
+    const content = await new NativeAssetRepository().read(assetId)
+
+    expect(invoke).toHaveBeenCalledWith('asset_read', { assetId })
+    expect(content.bytes).toBeInstanceOf(Uint8Array)
+    expect([...content.bytes]).toEqual([...png])
+    expect(content).toMatchObject({ assetId, mediaType: 'image/png', byteSize: 8 })
+    await expect(new NativeAssetRepository().read('not-an-id')).rejects.toThrow(/Invalid asset identifier/)
+  })
 })

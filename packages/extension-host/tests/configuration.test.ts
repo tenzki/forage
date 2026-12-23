@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { extensionConfigurationSchema } from '@forage/agent-runtime'
+import { extensionConfigurationSchema } from '@forage/agent-contracts'
 import {
   ExtensionConfigurationStore,
   createExtensionSecretReference,

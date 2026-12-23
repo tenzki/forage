@@ -17,7 +17,7 @@ export async function resolveAssetImages(
     const assetId = image.dataset.assetId ?? ''
     try {
       const content = await repository.read(assetId)
-      const url = createObjectUrl(new Blob([new Uint8Array(content.bytes)], { type: content.mediaType }))
+      const url = createObjectUrl(new Blob([content.bytes as Uint8Array<ArrayBuffer>], { type: content.mediaType }))
       image.src = url
       image.dataset.assetState = 'available'
       image.removeAttribute('title')

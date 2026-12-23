@@ -4,12 +4,13 @@ import type {
   ExtensionConfiguration,
   ExtensionLogEntry,
   ExtensionProgress,
+  ExtensionSkillConfigurationForm,
   ExtensionSkillDefinition,
   RunSnapshot,
   StructuredResult,
   StructuredResultV2,
-} from '@forage/agent-runtime'
-import { parseStructuredResult, runSnapshotSchema } from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
+import { parseStructuredResult, runSnapshotSchema } from '@forage/agent-contracts'
 import type { LocalAgentRun } from '../persistence/eventStore'
 import { resolveExtensionSkillContext, type ResolvedExtensionSkillContext } from './context'
 import {
@@ -17,7 +18,23 @@ import {
   type ExtensionExecutorBridge,
   type PreparedExtensionExecutorAdmission,
 } from './extensionExecutorClient'
-import { extensionExecutorOptions, type ExtensionExecutorOption } from '../store/extensionStore'
+
+/** An installed extension executor as a skill can select it. */
+export interface ExtensionExecutorOption {
+  extensionId: string
+  executorId: string
+  name: string
+  description: string
+  sourceName: string
+  installationId: string
+  allowEmptyPrompt: boolean
+  configuration: ExtensionSkillConfigurationForm
+  available: boolean
+  unavailableReason?: string
+}
+
+/** Projects the installed catalog into selectable executors; supplied by the extension inventory. */
+export type ExtensionExecutorOptions = (catalog: ExtensionCatalog | null) => readonly ExtensionExecutorOption[]
 
 export interface PreparedExtensionSkillInvocation {
   option: ExtensionExecutorOption
@@ -42,8 +59,9 @@ export interface RetainedExtensionRunRepository {
 export function selectedExtensionExecutor(
   skill: ExtensionSkillDefinition,
   catalog: ExtensionCatalog | null,
+  executorOptions: ExtensionExecutorOptions,
 ): ExtensionExecutorOption {
-  const option = extensionExecutorOptions(catalog).find((candidate) => (
+  const option = executorOptions(catalog).find((candidate) => (
     candidate.extensionId === skill.executor.extensionId && candidate.executorId === skill.executor.executorId
   ))
   if (!option) throw new Error(`The extension executor ${skill.executor.extensionId}/${skill.executor.executorId} is not installed.`)
@@ -63,13 +81,14 @@ export async function prepareExtensionSkillInvocation(input: {
   doc: ProseMirrorNode
   invocationNodeId: string
   catalog: ExtensionCatalog | null
+  executorOptions: ExtensionExecutorOptions
   localConfiguration: ExtensionConfiguration | null
   portableConfigurationRevision: number
   runId: string
   bridge?: ExtensionExecutorBridge
   signal?: AbortSignal
 }): Promise<PreparedExtensionSkillInvocation> {
-  const option = selectedExtensionExecutor(input.skill, input.catalog)
+  const option = selectedExtensionExecutor(input.skill, input.catalog, input.executorOptions)
   if (!input.prompt.trim() && !option.allowEmptyPrompt) {
     throw new Error(`/${input.skill.label} requires an invocation prompt.`)
   }

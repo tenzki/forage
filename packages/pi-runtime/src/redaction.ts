@@ -1,17 +1,51 @@
-import { createAssistantMessageEventStream, type Models } from '@earendil-works/pi-ai'
+/**
+ * The one redactor shared by the Pi runtime, the extension host, the MCP host and the desktop
+ * sidecar. It has no imports, so `@forage/pi-runtime/redaction` can be loaded by a process that
+ * must stay small (the extension worker) without pulling in the agent runtime.
+ */
 
-export function redactCredentialText(text: string, secrets: readonly string[] = []): string {
+export interface SecretRedaction {
+  /** Replacement text. Defaults to `[redacted]`. */
+  marker?: string
+  /** Secrets shorter than this are left alone, to avoid shredding ordinary text. Defaults to 1. */
+  minimumLength?: number
+}
+
+/** Replace every known secret value in `text`. Longest first, so a secret containing another never leaves a tail. */
+export function redactSecrets(text: string, secrets: readonly (string | undefined)[], options: SecretRedaction = {}): string {
+  const marker = options.marker ?? '[redacted]'
+  const minimum = Math.max(1, options.minimumLength ?? 1)
+  const known = secrets.filter((secret): secret is string => typeof secret === 'string' && secret.length >= minimum)
   let value = text
-  for (const secret of secrets) if (secret.length >= 8) value = value.split(secret).join('[redacted]')
+  for (const secret of [...known].sort((left, right) => right.length - left.length)) value = value.split(secret).join(marker)
   return value
+}
+
+/** Credential shapes that are removed even when the value is not a known secret. */
+export function redactCredentialPatterns(text: string): string {
+  return text
     .replace(/(?:\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+\S+)/gi, '[redacted]')
     .replace(/((?:refresh[_-]?token|access[_-]?token|api[_-]?key|device[_-]?code)\s*[=:]\s*)[^\s,;"']+/gi, '$1[redacted]')
 }
 
+export function redactCredentialText(text: string, secrets: readonly string[] = []): string {
+  return redactCredentialPatterns(redactSecrets(text, secrets, { minimumLength: 8 }))
+}
+
+/** Apply `redact` to every string in a JSON-like value; with `keys`, to object keys as well. */
+export function redactStrings<T>(value: T, redact: (text: string) => string, options: { keys?: boolean } = {}): T {
+  if (typeof value === 'string') return redact(value) as T
+  if (Array.isArray(value)) return value.map((item) => redactStrings(item, redact, options)) as T
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [options.keys ? redact(key) : key, redactStrings(item, redact, options)]),
+  ) as T
+  return value
+}
+
 /** Redact before values reach the Harness, including live partials and tool intents. */
 export function redactValue<T>(value: T, secrets: readonly string[], partial = false): T {
-  if (typeof value === 'string') {
-    let text = redactCredentialText(value, secrets)
+  return redactStrings(value, (raw) => {
+    let text = redactCredentialText(raw, secrets)
     // A live partial must not persist most of a credential just because its last
     // bytes have not arrived. Hold any meaningful suffix matching a known prefix.
     if (partial) for (const secret of secrets) {
@@ -20,53 +54,6 @@ export function redactValue<T>(value: T, secrets: readonly string[], partial = f
         if (text.endsWith(secret.slice(0, size))) { text = `${text.slice(0, -size)}[redacted]`; break }
       }
     }
-    return text as T
-  }
-  if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets, partial)) as T
-  if (value && typeof value === 'object') return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, redactValue(item, secrets, partial)]),
-  ) as T
-  return value
-}
-
-export function redactedModels(models: Models, secrets: () => readonly string[], assertOwnership?: () => Promise<void>): Models {
-  return new Proxy(models, {
-    get(target, key) {
-      if (key === 'streamSimple' || key === 'streamDeferred') {
-        return (...args: Parameters<Models['streamSimple']>) => {
-          const stream = createAssistantMessageEventStream()
-          const signal = args[2]?.signal
-          const fail = (error: unknown, aborted = false) => {
-            const message = {
-              role: 'assistant' as const, content: [], api: args[0].api, provider: args[0].provider, model: args[0].id,
-              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-              stopReason: aborted ? 'aborted' as const : 'error' as const, timestamp: Date.now(),
-              errorMessage: redactCredentialText(error instanceof Error ? error.message : 'Model request failed.', secrets()),
-            }
-            stream.push({ type: 'error', reason: aborted ? 'aborted' : 'error', error: message })
-          }
-          // A provider that ignores cancellation must not hold shutdown open.
-          const abort = () => fail(new Error('Model request aborted.'), true)
-          signal?.addEventListener('abort', abort, { once: true })
-          void (async () => {
-            try {
-              if (signal?.aborted) { abort(); return }
-              await assertOwnership?.()
-              if (signal?.aborted) return
-              const source = Reflect.apply(target[key], target, args) as ReturnType<Models['streamSimple']>
-              for await (const event of source) {
-                if (signal?.aborted) break
-                stream.push(redactValue(event, secrets(), event.type !== 'done' && event.type !== 'error'))
-              }
-              if (!signal?.aborted) stream.end(redactValue(await source.result(), secrets()))
-            } catch (error) { fail(error, signal?.aborted) }
-            finally { signal?.removeEventListener('abort', abort) }
-          })()
-          return stream
-        }
-      }
-      const value = Reflect.get(target, key)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
+    return text
   })
 }

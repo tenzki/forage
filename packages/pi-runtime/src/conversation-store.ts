@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { MemoryStorage, type Storage } from '@earendil-works/pi-durable'
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
-import type { RunThread } from '@forage/agent-runtime'
+import type { RunThread } from '@forage/agent-contracts'
 
 export type { RunThread }
 export const CONVERSATION_UNAVAILABLE = "This conversation's history is no longer available. Run the skill again to start a new one."

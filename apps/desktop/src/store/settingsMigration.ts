@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { modelProviderSchema, providerModelIdSchema } from '@forage/agent-runtime'
+import { modelProviderSchema, providerModelIdSchema } from '@forage/agent-contracts'
 import { LOCAL_CODEX_CREDENTIAL_ID, LOCAL_OPENAI_CREDENTIAL_ID } from '../agent/localCredentials'
 
 export const LOCAL_SETTINGS_FIELD = 'localSettingsV1'

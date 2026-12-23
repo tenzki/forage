@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { runInputSchema, type LocalRunResult } from '@forage/agent-runtime'
+import { runInputSchema, type LocalRunResult } from '@forage/agent-contracts'
 import { BulletAttributes } from '../editor/extensions'
 import type { LocalAgentRunHistory } from '../persistence/eventStore'
 import { LocalAgentExecutor } from './localExecutor'
 import { recoverLocalAgentRuns } from './localRunRecovery'
+import { changeGroupMeta } from '../editor/transactionMeta'
 
 const editors: Editor[] = []
 afterEach(() => { for (const editor of editors.splice(0)) editor.destroy(); vi.restoreAllMocks() })
@@ -42,7 +43,7 @@ describe('local startup recovery', () => {
     const completion = new Promise<LocalRunResult>((resolve) => { finish = resolve })
     const resume = vi.spyOn(LocalAgentExecutor.prototype, 'resume').mockResolvedValue({ runId: f.input.runId, completion, cancel: vi.fn(async () => undefined) })
     const groups: unknown[] = []
-    f.editor.on('transaction', ({ transaction }) => { if (transaction.docChanged) groups.push(transaction.getMeta('forageChangeGroup')) })
+    f.editor.on('transaction', ({ transaction }) => { if (transaction.docChanged) groups.push(changeGroupMeta.get(transaction)) })
     const first = recoverLocalAgentRuns(f.editor, f.history, f.options)
     const second = recoverLocalAgentRuns(f.editor, f.history, f.options)
     finish(f.result)

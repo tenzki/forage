@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../native/invoke'
 import {
   parseEventEnvelope,
   type EventEnvelope,
@@ -14,7 +14,7 @@ import {
   type LocalRunResult,
   type RunSnapshot,
   type RunStatus,
-} from '@forage/agent-runtime'
+} from '@forage/agent-contracts'
 
 export interface StoredEventRecord {
   localSequence: number
@@ -120,6 +120,9 @@ function parseLocalAgentRun(run: LocalAgentRun): LocalAgentRun {
   return { ...run, snapshot, status: runStatusSchema.parse(run.status), result }
 }
 
+/** Events requested per native call when reading forward through the local history. */
+export const EVENTS_AFTER_PAGE_SIZE = 500
+
 export class NativeEventRepository {
   async identity(): Promise<LocalIdentity> {
     return invoke('event_store_identity')
@@ -146,8 +149,19 @@ export class NativeEventRepository {
     })
   }
 
+  /** All events after a local sequence, read in bounded pages so a long history never crosses in one message. */
   async eventsAfter(outlineId: string, localSequence: number): Promise<StoredEventRecord[]> {
-    return invoke('event_store_events_after', { outlineId, localSequence })
+    const records: StoredEventRecord[] = []
+    let cursor = localSequence
+    for (;;) {
+      const page = await invoke<StoredEventRecord[]>('event_store_events_after', {
+        outlineId, localSequence: cursor, limit: EVENTS_AFTER_PAGE_SIZE,
+      })
+      records.push(...page)
+      const last = page[page.length - 1]
+      if (page.length < EVENTS_AFTER_PAGE_SIZE || !last || last.localSequence <= cursor) return records
+      cursor = last.localSequence
+    }
   }
 
   async eventsBefore(outlineId: string, localSequence: number, limit: number): Promise<StoredEventRecord[]> {

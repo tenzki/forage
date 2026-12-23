@@ -101,7 +101,10 @@ describe('sidecar run on the shared Pi turn', () => {
         sources: [{ url: 'https://example.com/tides', label: 'Read page' }],
       },
     })
-    expect(settled(events)).toEqual({ type: 'agent_settled', outcome: 'outline' })
+    expect(settled(events)).toEqual({
+      type: 'agent_settled', outcome: 'outline',
+      result: { version: 1, nodes: [{ type: 'text', text: 'Tides follow the moon.' }], sources: [{ url: 'https://example.com/tides', label: 'Read page' }] },
+    })
   })
 
   it('gives Pi updated schemas for already-approved MCP tools without enabling new tools', async () => {
@@ -150,7 +153,10 @@ describe('sidecar run on the shared Pi turn', () => {
       fauxAssistantMessage(fauxToolCall('web_fetch', { url: 'https://example.com/tides' })),
       fauxAssistantMessage(fauxToolCall('emit_outline', { nodes: [{ text: 'A short outline.' }], sources: [] })),
     ], { ...payload, prompt: 'Research tides; remember the code word kelp.', thread: { callId: 'durable-call', turn: 1 } })
-    expect(settled(first)).toEqual({ type: 'agent_settled', outcome: 'outline' })
+    expect(settled(first)).toEqual({
+      type: 'agent_settled', outcome: 'outline',
+      result: { version: 1, nodes: [{ type: 'text', text: 'A short outline.' }], sources: [] },
+    })
 
     const second = await run([fauxAssistantMessage(fauxText('The follow-up answer is gravity.'))], {
       ...payload, prompt: 'Why do tides happen?', thread: { callId: 'durable-call', turn: 2 },

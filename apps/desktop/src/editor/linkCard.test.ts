@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { BulletAttributes } from './extensions'
-import { ExternalLink, OUTLINE_LINK_PEEK_EVENT } from './externalLinks'
+import { ExternalLink } from './externalLinks'
+import { outlineEvents } from './outlineEvents'
 import { LinkCards, resetLinkCards } from './linkCard'
 import { resetPreviewCache } from './linkPreview'
 
@@ -96,7 +97,7 @@ describe('link hover cards', () => {
     const b = editorWith([bullet('b', { text: 'Other pane' })])
     a.view.dom.dataset.paneId = 'pane-a'
     const listener = vi.fn()
-    window.addEventListener(OUTLINE_LINK_PEEK_EVENT, listener)
+    const stopListening = outlineEvents.on('linkPeek', listener)
     try {
       hover(a, 'Example')
       await vi.waitFor(() => expect(cardInBody()).not.toBeNull())
@@ -108,8 +109,8 @@ describe('link hover cards', () => {
       const body = cardInBody()!.querySelector('.link-card-body') as HTMLElement
       body.click()
       expect(listener).toHaveBeenCalledOnce()
-      expect((listener.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ sourcePaneId: 'pane-a', sourceNodeId: 'a' })
-    } finally { window.removeEventListener(OUTLINE_LINK_PEEK_EVENT, listener) }
+      expect(listener.mock.calls[0][0]).toMatchObject({ sourcePaneId: 'pane-a', sourceNodeId: 'a' })
+    } finally { stopListening() }
   })
 
   it('previews the target bullet of an internal link without fetching', async () => {
@@ -194,10 +195,9 @@ describe('link hover cards', () => {
     await vi.waitFor(() => expect(cardInBody()).not.toBeNull())
 
     const peeks: string[] = []
-    const onPeek = (event: Event) => peeks.push((event as CustomEvent<{ href: string }>).detail.href)
-    window.addEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
+    const stopListening = outlineEvents.on('linkPeek', (request) => { peeks.push(request.href) })
     cardInBody()?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    window.removeEventListener(OUTLINE_LINK_PEEK_EVENT, onPeek)
+    stopListening()
 
     expect(peeks).toEqual(['https://example.com'])
     // Clicking through dismisses the card; the peek window takes over.

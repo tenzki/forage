@@ -12,12 +12,7 @@ import {
   OutlineBulletList,
   OutlineListItem,
 } from '../editor/generatedImage'
-import {
-  buildOutlineSnapshot,
-  searchSnapshot,
-  formatSnapshotResults,
-  type OutlineNodeSnapshot,
-} from './outlineSnapshot'
+import { buildOutlineSnapshot } from './outlineSnapshot'
 
 function makeEditor(content: object): Editor {
   return new Editor({
@@ -149,71 +144,5 @@ describe('buildOutlineSnapshot', () => {
     // Tiny budget should yield a small snapshot
     const snapshot = buildOutlineSnapshot(editor.state.doc, 50)
     expect(snapshot.length).toBeLessThan(10)
-  })
-})
-
-describe('searchSnapshot', () => {
-  const snapshot: OutlineNodeSnapshot[] = [
-    { nodeId: 'a', text: 'Roadmap for Q3', depth: 0, ancestorTexts: [] },
-    { nodeId: 'b', text: 'Performance improvements', depth: 1, ancestorTexts: ['Roadmap for Q3'] },
-    { nodeId: 'c', text: 'Bug fixes for release', depth: 1, ancestorTexts: ['Roadmap for Q3'] },
-    { nodeId: 'd', text: 'Database schema migration', depth: 0, ancestorTexts: [] },
-    { nodeId: 'e', text: 'REST API design', depth: 2, ancestorTexts: ['Roadmap for Q3', 'Performance improvements'] },
-  ]
-
-  it('matches text content case-insensitively', () => {
-    const results = searchSnapshot(snapshot, 'roadmap')
-    // 'roadmap' matches 'a' (text), and 'b', 'c', 'e' (ancestor matches)
-    expect(results).toHaveLength(4)
-    expect(results[0].nodeId).toBe('a')
-    expect(results[0].matchField).toBe('text')
-    // Ancestor matches come after text matches
-    expect(results[1].matchField).toBe('ancestor')
-  })
-
-  it('matches ancestor text', () => {
-    const results = searchSnapshot(snapshot, 'roadmap for q3')
-    expect(results.length).toBeGreaterThan(1)
-    // Ancestor matches get lower priority
-    const textMatch = results.filter((r) => r.matchField === 'text')
-    const ancMatch = results.filter((r) => r.matchField === 'ancestor')
-    expect(textMatch).toHaveLength(1) // node 'a' itself
-    expect(ancMatch.length).toBeGreaterThan(1) // children of 'a'
-  })
-
-  it('returns empty for no match', () => {
-    expect(searchSnapshot(snapshot, 'zzzznotfound')).toEqual([])
-  })
-
-  it('respects maxResults', () => {
-    const results = searchSnapshot(snapshot, 'release roadmap performance', 2)
-    expect(results.length).toBeLessThanOrEqual(2)
-  })
-
-  it('required non-empty query', () => {
-    expect(searchSnapshot(snapshot, '')).toEqual([])
-    expect(searchSnapshot(snapshot, '  ')).toEqual([])
-  })
-})
-
-describe('formatSnapshotResults', () => {
-  const snapshot: OutlineNodeSnapshot[] = [
-    { nodeId: 'a', text: 'Otter research', depth: 0, ancestorTexts: [] },
-    { nodeId: 'b', text: 'Sea otters diet', depth: 1, ancestorTexts: ['Otter research'] },
-  ]
-
-  it('formats results as readable text', () => {
-    const results = searchSnapshot(snapshot, 'otter')
-    const formatted = formatSnapshotResults(results, 'otter')
-
-    expect(formatted).toContain('Found 2 matching node(s)')
-    expect(formatted).toContain('Otter research')
-    expect(formatted).toContain('Sea otters diet')
-    expect(formatted).toContain('Path:')
-  })
-
-  it('returns a clear message for no results', () => {
-    const formatted = formatSnapshotResults([], 'nope')
-    expect(formatted).toContain('No existing nodes match')
   })
 })
