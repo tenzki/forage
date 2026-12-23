@@ -9,6 +9,7 @@ import { documentEditor } from '../src/editor/documentAccess'
 import { collectBullets, findBullet, appendChildBullet } from '../src/editor/outlineModel'
 import { normalizeOutlinerDoc } from '../src/editor/emptyDoc'
 import { requestLinkPeek } from '../src/editor/externalLinks'
+import { PageLease } from '../src/components/Outliner/pagePeek'
 import { useSettingsStore } from '../src/store/settingsStore'
 import { useExtensionStore } from '../src/store/extensionStore'
 import { useMcpStore } from '../src/store/mcpStore'
@@ -227,6 +228,51 @@ const api = {
     const handle = strip.querySelector<HTMLElement>('[aria-label="Resize last pane"]')!
     require(Boolean(handle), 'Last pane has no outer resize handle')
     const page = strip.querySelector<HTMLElement>('.workspace-web-pane')!
+    const toolbar = page.querySelector<HTMLElement>('.link-peek-toolbar')!
+    const controls = [...toolbar.querySelectorAll('button')].map(button => button.ariaLabel ?? button.textContent)
+    require(controls.join('|') === 'Back|Forward|Reload|Reader|Page|Copy link|Open in browser|Pane actions|Close pane'
+      && toolbar.scrollWidth <= toolbar.clientWidth, `Unexpected web toolbar: ${controls}`)
+    // Measure the Reader styles at the same width without contacting the extraction service.
+    const reader = page.querySelector<HTMLElement>('.link-peek-reader')!.cloneNode(false) as HTMLElement
+    reader.hidden = false
+    reader.style.cssText = `position:absolute;visibility:hidden;width:${page.clientWidth}px`
+    reader.innerHTML = '<article class="link-peek-article"><h1>Article title</h1><p>Body</p></article>'
+    page.append(reader)
+    const article = reader.querySelector('article')!
+    const typography = {
+      title: getComputedStyle(reader.querySelector('h1')!).fontSize,
+      body: getComputedStyle(reader.querySelector('p')!).fontSize,
+      inset: getComputedStyle(article).paddingLeft,
+    }
+    reader.remove()
+    require(typography.title === '28px' && typography.body === '14px' && typography.inset === '20px',
+      `Unexpected Reader typography: ${JSON.stringify(typography)}`)
+    const trigger = toolbar.querySelector<HTMLButtonElement>('[aria-label="Pane actions"]')!
+    const still = page.querySelector<HTMLImageElement>('.link-peek-page-still')!
+    const handoff: string[] = []
+    const present = PageLease.prototype.present
+    const hasImage = () => !still.hidden && still.complete && still.naturalWidth > 0
+    let showing = true
+    PageLease.prototype.present = async function (bounds, visible) {
+      // Geometry updates can also call present(true) while capture is pending.
+      if (visible === showing) return present.call(this, bounds, visible)
+      showing = visible
+      const ready = hasImage()
+      await present.call(this, bounds, visible)
+      if (!visible) handoff.push(ready ? 'image before hide' : 'blank before hide')
+      else handoff.push(hasImage() ? 'image through restore' : 'blank during restore')
+    }
+    try {
+      trigger.click()
+      await until(() => handoff.length > 0, 'Menu did not cover native Page')
+      require(handoff[0] === 'image before hide', `Menu opened with a blank Page: ${handoff}`)
+      trigger.click()
+      await until(() => !still.hasAttribute('src'), 'Menu left the Page snapshot mounted')
+      require(handoff.includes('image through restore') && objectUrls.size === 0,
+        `Page restore lost or leaked its snapshot: ${handoff}`)
+    } finally {
+      PageLease.prototype.present = present
+    }
     const drag = async (delta: number) => {
       // Synthetic pointer streams cannot obtain browser-owned capture. Stub only
       // capture for this fixture; real handlers run against actual WebKit layout.
@@ -314,7 +360,7 @@ const api = {
     const singleWidth = section.getBoundingClientRect().width
     require(singleWidth === 280, 'Single pane did not fit narrow viewport')
     strip.style.width = ''
-    return { outline, web, centered, centeredDrag, overflowDrag, overflow, narrow, singleWidth }
+    return { outline, web, controls, typography, handoff, centered, centeredDrag, overflowDrag, overflow, narrow, singleWidth }
   },
   progress() {
     return {

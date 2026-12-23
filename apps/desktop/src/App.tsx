@@ -745,7 +745,7 @@ export default function App() {
                 paneId={pane.id} active={workspaceState.activePaneId === pane.id} visible={view === 'outliner' && !onboarding.active}
                 onRunSkill={request => { skillRuns.start(request) }}
                 onOpenRight={href => workspace.openRight(pane.id, { kind: 'web', href, sourceNodeId: pane.current.location.kind === 'web' ? pane.current.location.sourceNodeId : undefined })}
-                paneActions={<PaneActions workspace={workspace} id={pane.id} />}
+                renderPaneActions={overflow => <PaneActions workspace={workspace} id={pane.id} overflow={overflow} />}
                 editor={canonicalEditor}
                 href={pane.current.location.href}
                 sourceNodeId={pane.current.location.sourceNodeId}

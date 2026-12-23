@@ -31,6 +31,8 @@ import * as externalLinks from '../../editor/externalLinks'
 import { fetchReaderDocument } from '../../editor/readerDocument'
 import { DocumentCoordinator } from '../../editor/DocumentCoordinator'
 import { findBullet, trashBullet } from '../../editor/outlineModel'
+import { WorkspaceController } from '../../workspace/WorkspaceController'
+import { PaneActions } from '../Workspace/PaneActions'
 import { LinkPeekPane } from './LinkPeekPane'
 
 function calls(command: string) {
@@ -48,18 +50,62 @@ describe('LinkPeekPane page mode', () => {
     native.handlers.clear()
   })
 
-  it('moves mode and secondary controls into accessible overflow in a narrow workspace pane', async () => {
-    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 180, height: 600 } as DOMRect)
-    const { unmount, container } = render(<LinkPeekPane editor={null} href="https://example.com/start" paneActions={<button>Pane actions</button>} onClose={() => undefined} />)
-    expect(container.querySelector('.link-peek-pane')?.classList.contains('is-compact')).toBe(true)
-    const details = container.querySelector('details')!
-    expect(details.open).toBe(false)
-    expect(screen.getByRole('button', { name: 'Copy link' }).closest('details')).toBe(details)
-    act(() => { details.open = true })
-    expect(screen.getByRole('button', { name: 'Reader' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy()
-    unmount(); bounds.mockRestore()
+  it.each([480, 360, 180])('keeps a single actions menu at %ipx', async width => {
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width, height: 600 } as DOMRect)
+    const coordinator = new DocumentCoordinator(null)
+    const workspace = new WorkspaceController(coordinator)
+    const href = 'https://example.com/start'
+    const id = workspace.openRight('primary', { kind: 'web', href })!
+    const { unmount } = render(
+      <LinkPeekPane editor={null} href={href} paneId={id} onClose={() => workspace.close(id)}
+        renderPaneActions={overflow => <PaneActions workspace={workspace} id={id} overflow={overflow} />} />,
+    )
+    try {
+      expect(screen.queryByLabelText('Web actions')).toBeNull()
+      const trigger = screen.getByRole('button', { name: 'Pane actions' })
+      expect(Boolean(screen.queryByRole('button', { name: 'Reader' }))).toBe(width >= 320)
+      for (const name of ['Reload', 'Copy link', 'Open in browser']) {
+        expect(Boolean(screen.queryByRole('button', { name }))).toBe(width >= 460)
+      }
+      fireEvent.click(trigger)
+      const menu = screen.getByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: /Split right/u })).toBeTruthy()
+      for (const name of ['Reload', 'Copy link', 'Open in browser']) {
+        expect(Boolean(within(menu).queryByRole('menuitem', { name }))).toBe(width < 460)
+      }
+      if (width < 320) {
+        expect(within(menu).getByRole('menuitemradio', { name: 'Page', checked: true })).toBeTruthy()
+        fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Reader' }))
+        await screen.findByRole('heading', { name: 'Reader title' })
+      } else if (width < 460) {
+        fireEvent.click(within(menu).getByRole('menuitem', { name: 'Reload' }))
+        await waitFor(() => expect(calls('page_peek_navigate')).toHaveLength(1))
+      } else {
+        fireEvent.keyDown(menu, { key: 'Escape' })
+      }
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    } finally {
+      unmount()
+      coordinator.destroy()
+      bounds.mockRestore()
+    }
+  })
+
+  it('offers the original page when Reader cannot extract an article', async () => {
+    const href = 'https://example.com/'
+    vi.mocked(fetchReaderDocument).mockRejectedValueOnce(new Error('We couldn’t find a readable article on this page.'))
+    render(<LinkPeekPane editor={null} href={href} onClose={() => undefined} />)
+    await waitFor(() => expect(calls('page_peek_load')).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Reader' }))
+    const fallback = within(await screen.findByRole('alert'))
+    expect(fallback.getByText('Reader view unavailable')).toBeTruthy()
+    expect(fallback.getByRole('button', { name: 'Open in browser' })).toBeTruthy()
+    expect(screen.queryByRole('article')).toBeNull()
+    fireEvent.click(fallback.getByRole('button', { name: 'Show page' }))
+    expect(screen.getByRole('button', { name: 'Page', pressed: true })).toBeTruthy()
+    await waitFor(() => expect(calls('page_peek_load')[1]?.[1]).toMatchObject({ url: href }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('opens on the live page and follows its navigation', async () => {
@@ -109,35 +155,121 @@ describe('LinkPeekPane page mode', () => {
     await waitFor(() => expect(calls('page_peek_close')).toHaveLength(1))
   })
 
-  it('leaves a picture of the page in its place while a dialog is up', async () => {
+  it('keeps the live view through decode and the still through native restore, including a quick reopen', async () => {
     URL.createObjectURL ??= () => ''
     URL.revokeObjectURL ??= () => undefined
     const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:still')
     const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-
     const { container, unmount } = render(
       <LinkPeekPane editor={null} href="https://example.com/start" onClose={() => undefined} />,
     )
-    await waitFor(() => expect(calls('page_peek_present').filter(([, args]) => (args as { visible: boolean }).visible)).toHaveLength(1))
-
+    const still = container.querySelector<HTMLImageElement>('.link-peek-page-still')!
+    const decoded = deferred<void>()
+    still.decode = vi.fn(() => decoded.promise)
+    const visibility = () => calls('page_peek_present').map(([, args]) => (args as { visible: boolean }).visible)
     const dialog = document.createElement('div')
     dialog.setAttribute('aria-modal', 'true')
-    document.body.append(dialog)
-    // The picture is taken before the page goes, and shown where it was.
-    await waitFor(() => expect(container.querySelector('.link-peek-page-still')?.getAttribute('src')).toBe('blob:still'))
-    expect(calls('page_peek_snapshot')).toHaveLength(1)
-    const visibility = () => calls('page_peek_present').map(([, args]) => (args as { visible: boolean }).visible)
-    await waitFor(() => expect(visibility().slice(-1)[0]).toBe(false))
+    try {
+      await waitFor(() => expect(visibility()).toEqual([true]))
+      document.body.append(dialog)
+      await waitFor(() => expect(still.decode).toHaveBeenCalledOnce())
+      expect(visibility()).toEqual([true])
+      expect(still.hidden).toBe(true)
+      decoded.resolve()
+      await waitFor(() => expect(visibility()).toEqual([true, false]))
+      expect(still.hidden).toBe(false)
+      expect(still.getAttribute('src')).toBe('blob:still')
 
-    dialog.remove()
-    await waitFor(() => expect(visibility().slice(-1)[0]).toBe(true))
-    await waitFor(() => expect(container.querySelector('.link-peek-page-still')).toBeNull())
-    expect(revoked).toHaveBeenCalledWith('blob:still')
+      const restore = deferred<void>()
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation(async (command, args) =>
+        command === 'page_peek_present' && (args as {visible: boolean}).visible
+          ? restore.promise as Promise<undefined> : original(command, args))
+      dialog.remove()
+      await waitFor(() => expect(visibility()).toEqual([true, false, true]))
+      expect(still.hidden).toBe(false)
+      expect(revoked).not.toHaveBeenCalled()
+      document.body.append(dialog)
+      await waitFor(() => expect(visibility()).toEqual([true, false, true, false]))
+      restore.resolve()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      expect(still.hidden).toBe(false)
+      expect(calls('page_peek_snapshot')).toHaveLength(1)
+      dialog.remove()
+      await waitFor(() => expect(still.hasAttribute('src')).toBe(false))
+      expect(visibility()).toEqual([true, false, true, false, true])
+      expect(revoked).toHaveBeenCalledExactlyOnceWith('blob:still')
+    } finally {
+      dialog.remove()
+      unmount()
+      created.mockRestore()
+      revoked.mockRestore()
+    }
+  })
 
-    unmount()
-    created.mockRestore()
-    revoked.mockRestore()
-    native.invoke.mockImplementation(async () => undefined)
+  it('only captures the intersecting pane and discards a late snapshot after dismissing its menu', async () => {
+    const snapshot = deferred<ArrayBuffer>()
+    const original = native.invoke.getMockImplementation()!
+    native.invoke.mockImplementation(async (command, args) =>
+      command === 'page_peek_snapshot' ? snapshot.promise as never : original(command, args))
+    URL.createObjectURL ??= () => ''
+    URL.revokeObjectURL ??= () => undefined
+    const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:late')
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1000)
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(800)
+    const panes = (active: string) => <>{['a', 'b'].map(id => (
+      <LinkPeekPane key={id} paneId={id} active={active === id} editor={null} href={`https://${id}.test`} onClose={() => undefined} />
+    ))}</>
+    const { container, rerender, unmount } = render(panes('a'))
+    container.querySelectorAll('.link-peek-page').forEach((page, i) => {
+      page.getBoundingClientRect = () => new DOMRect(i * 500, 48, 500, 600)
+    })
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    menu.getBoundingClientRect = () => new DOMRect(650, 40, 280, 220)
+    try {
+      await waitFor(() => expect(calls('page_peek_present')).toHaveLength(2))
+      rerender(panes('b'))
+      document.body.append(menu)
+      await waitFor(() => expect(calls('page_peek_snapshot')).toEqual([['page_peek_snapshot', { resourceId: 'resource-b' }]]))
+      menu.remove()
+      await waitFor(() => expect(calls('workspace_focus').some(([, args]) =>
+        (args as { resourceId: string }).resourceId === 'resource-b')).toBe(true))
+      snapshot.resolve(new ArrayBuffer(4))
+      await waitFor(() => expect(revoked).toHaveBeenCalledWith('blob:late'))
+      expect(calls('page_peek_present')).toHaveLength(2)
+      expect(container.querySelector('.link-peek-page-still[src]')).toBeNull()
+    } finally {
+      menu.remove()
+      unmount()
+      created.mockRestore()
+      revoked.mockRestore()
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
+  it('still exposes the menu if WebKit cannot capture the page', async () => {
+    const { unmount } = render(<LinkPeekPane editor={null} href="https://example.com/" onClose={() => undefined} />)
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true')
+    try {
+      await waitFor(() => expect(calls('page_peek_present')).toHaveLength(1))
+      const original = native.invoke.getMockImplementation()!
+      native.invoke.mockImplementation(async (command, args) => {
+        if (command === 'page_peek_snapshot') throw new Error('Snapshot timed out')
+        return original(command, args)
+      })
+      document.body.append(dialog)
+      await waitFor(() => expect(calls('page_peek_present')[1]?.[1]).toMatchObject({ visible: false }))
+      dialog.remove()
+      await waitFor(() => expect(calls('page_peek_present')[2]?.[1]).toMatchObject({ visible: true }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      dialog.remove()
+      unmount()
+    }
   })
 })
 

@@ -223,6 +223,29 @@ function blockWords(block: ReaderBlock): number {
   return text.split(/\s+/u).filter(Boolean).length
 }
 
+// Judge the extracted content, not the URL. A home page can itself be an essay.
+function hasArticleBody(blocks: ReaderBlock[]): boolean {
+  let headings = 0
+  let links = 0
+  let fragments = 0
+  let paragraphs = 0
+  for (const block of blocks) {
+    if (block.type === 'heading') headings++
+    if (block.type !== 'paragraph' && block.type !== 'quote') continue
+    const text = inlineText(block.content).trim()
+    if (block.content.every(node => node.type === 'link' || (node.type === 'text' && !node.text.trim()))) {
+      links++
+    } else if (text.length >= 60 || /[.!?。！？]["'”’)]?$/u.test(text)) {
+      paragraphs++
+    } else {
+      fragments++
+    }
+  }
+  // Landing pages often contain real paragraphs between section labels and calls to action.
+  const mostlyCards = headings >= 2 && links >= 3 && links + fragments >= paragraphs
+  return paragraphs > 0 && !mostlyCards
+}
+
 export function parseReaderResponse(body: string, href: string, fetchedAt = Date.now()): ReaderDocument {
   const lines = body.split('\n')
   const contentAt = lines.findIndex((line) => /^Markdown Content:/u.test(line))
@@ -233,8 +256,13 @@ export function parseReaderResponse(body: string, href: string, fetchedAt = Date
   const base = source && /^https?:/iu.test(source) && safeHref(source, href) ? source : href
   let blocks = parseReaderMarkdown(markdown, base)
   const title = field('Title') || (blocks[0]?.type === 'heading' ? inlineText(blocks[0].content) : hostOf(href))
-  // The article usually repeats its title as the first heading; the header shows it already.
-  if (blocks[0]?.type === 'heading' && inlineText(blocks[0].content).trim() === title.trim()) blocks = blocks.slice(1)
+  const first = blocks[0]
+  if (first?.type === 'heading' || first?.type === 'paragraph') {
+    const opening = inlineText(first.content).trim().toLowerCase()
+    const titles = [title, ...title.split(/\s+[|•–—-]\s+/u)]
+    if (titles.some(part => part.trim().toLowerCase() === opening)) blocks = blocks.slice(1)
+  }
+  if (!hasArticleBody(blocks)) throw new Error('We couldn’t find a readable article on this page.')
   const words = blocks.reduce((total, block) => total + blockWords(block), 0)
   const published = field('Published Time')
   return {

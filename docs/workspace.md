@@ -22,7 +22,11 @@ The bindings below are provisional. **Mod** means Command on macOS and Control e
 
 Pane commands respect text fields, menus, dialogs, and IME composition. They work from native Page focus too. The last outline pane cannot close, and Mod+W does not close the application window. Closing an inactive pane preserves focus. Closing a pane during an accepted agent run leaves the run active and keeps its result addressed to the original stable outline target.
 
-Web panes have independent **Reader** and **Page** modes, navigation, loading, and recovery controls. Page uses an isolated native web surface; it retains the full pane width while partially visible in the strip. Reader links navigate within their pane; use their explicit open-right action for another pane. Modified external links and the browser action use your external browser. Clip and Summarize stay attached to the web pane's original outline source, even after focus or navigation changes. If that source is deleted, restore it or open the webpage from another source to choose a new destination.
+Each web pane opens in **Page** mode on desktop. The live site keeps the full pane width even when part of the pane is offscreen. Choose **Reader** for a text-only article. If Reader can’t identify an article, choose **Show page** to return to the live site. Each pane keeps its own mode and navigation history.
+
+As a pane narrows, **Reload**, **Copy link**, and **Open in browser** move into **Pane actions** (…). At the narrowest widths, **Reader** and **Page** move there too.
+
+Reader links navigate within their pane. Use their explicit open-right action for another pane. Modified external links and the browser action use your external browser. Clip and Summarize stay attached to the web pane's original outline source, even after focus or navigation changes. If that source is deleted, restore it or open the webpage from another source to choose a new destination.
 
 The navigation and Activity sidebars collapse independently into rails. Sidebar and Activity navigation use the active outline pane, or the most recently active surviving outline pane when a web pane is active. Settings, Tasks, and Trash preserve the workspace while hiding it. Deleted outline destinations retain their stable location and expose recovery controls.
 

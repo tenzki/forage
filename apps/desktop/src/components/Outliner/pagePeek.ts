@@ -77,11 +77,16 @@ let mutation: MutationObserver | undefined
 let resize: ResizeObserver | undefined
 let transitionUntil = 0
 export const PAGE_OVERLAYS = '[aria-modal="true"], [data-pane-menu="open"], [role="menu"], .formatting-bubble, .slash-menu, .internal-link-menu, .tag-menu, .link-card'
-export function hasPageOverlay(): boolean {
+export function hasPageOverlay(bounds?: PageBounds): boolean {
   return [...document.querySelectorAll<HTMLElement>(PAGE_OVERLAYS)].some(element => {
     if (element.closest('[hidden], [aria-hidden="true"]')) return false
     const style = getComputedStyle(element)
-    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    // A modal owns the entire window. Other popovers only cover the visible part of a Page.
+    if (!bounds || element.getAttribute('aria-modal') === 'true') return true
+    const rect = element.getBoundingClientRect()
+    return Math.max(rect.left, bounds.clipX) < Math.min(rect.right, bounds.clipX + bounds.clipWidth)
+      && Math.max(rect.top, bounds.clipY) < Math.min(rect.bottom, bounds.clipY + bounds.clipHeight)
   })
 }
 export function invalidatePageGeometry(): void {

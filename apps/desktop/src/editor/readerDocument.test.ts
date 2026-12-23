@@ -4,6 +4,39 @@ import { parseInline, parseReaderMarkdown, parseReaderResponse } from './readerD
 const BASE = 'https://zettelkasten.de/introduction/'
 
 describe('reader document', () => {
+  it.each(['', '# Just a title', '![Hero](/hero.jpg)', '[Home](/)\n\n[Pricing](/pricing)', 'Join us\n\nGet started'])(
+    'rejects an extraction without article text (%s)', body => {
+      expect(() => parseReaderResponse(body, BASE)).toThrow(/readable article/u)
+    },
+  )
+
+  it('recognizes a landing page with paragraphs interspersed with labels and calls to action', () => {
+    const body = [
+      'Title: Studio • Software Development',
+      'Markdown Content:',
+      'Software Development',
+      '## Digital products.Built faster.',
+      'We build products from concept to launch with a team of designers and engineers.',
+      '50+ products shipped 5/5 on Clutch Since 2017',
+      'RESULTS',
+      '## What we shipped',
+      'We partnered with a growing company to design a new app and help them scale.',
+      '[View project](/project)',
+      '[All projects](/work)',
+      'WHO WE WORK WITH',
+      '## Startups',
+      'We help founders launch a first version, learn from users and improve the product.',
+      '[Our services](/services)',
+    ].join('\n\n')
+    expect(() => parseReaderResponse(body, BASE)).toThrow(/readable article/u)
+  })
+
+  it('keeps short posts on a root URL and removes a repeated title with a site suffix', () => {
+    const doc = parseReaderResponse('Title: A brief note | Blog\nMarkdown Content:\n# A brief note\n\nToday I learned to [make tea](/tea).', 'https://example.com/')
+    expect(doc.blocks.map(block => block.type)).toEqual(['paragraph'])
+    expect(doc.blocks[0]).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'link' })]) })
+  })
+
   it('reads the title, source and body from a Jina response', () => {
     const doc = parseReaderResponse([
       'Title: Introduction to the Zettelkasten Method',

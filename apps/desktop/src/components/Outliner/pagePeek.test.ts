@@ -57,6 +57,24 @@ describe('Page leases', () => {
   })
 })
 describe('coalesced geometry', () => {
+  it('only covers the visible portion of a pane for menus, and every pane for modals', () => {
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    document.body.append(menu)
+    try {
+      menu.getBoundingClientRect = () => new DOMRect(300, 60, 160, 100)
+      expect(hasPageOverlay(bounds)).toBe(false)
+      menu.getBoundingClientRect = () => new DOMRect(299, 60, 160, 100)
+      expect(hasPageOverlay(bounds)).toBe(true)
+      menu.getBoundingClientRect = () => new DOMRect(60, 0, 160, 48)
+      expect(hasPageOverlay(bounds)).toBe(false)
+      menu.setAttribute('aria-modal', 'true')
+      expect(hasPageOverlay(bounds)).toBe(true)
+    } finally {
+      menu.remove()
+    }
+  })
+
   it('ignores hidden overlays and includes the actual link hover card', () => {
     const bubble=document.createElement('div'); bubble.className='formatting-bubble'; bubble.style.visibility='hidden'; document.body.append(bubble)
     expect(hasPageOverlay()).toBe(false)

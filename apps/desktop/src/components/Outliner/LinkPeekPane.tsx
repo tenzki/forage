@@ -32,12 +32,22 @@ import {
 } from '../../editor/readerDocument'
 import { documentEditor } from '../../editor/documentAccess'
 import { useSettingsStore } from '../../store/settingsStore'
+import type { PaneMenuAction } from '../Workspace/PaneActions'
 import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { boundsOf, PageLease, observePageGeometry, hasPageOverlay, pagePeekAvailable, focusApplication, type PageAction, type PageState } from './pagePeek'
+import { invalidatePageGeometry, PageLease, pagePeekAvailable, type PageAction, type PageState } from './pagePeek'
+import { presentPage } from './pagePresentation'
 
-type PeekMode = 'reader' | 'page'
+const MODES = [{ value: 'reader', label: 'Reader' }, { value: 'page', label: 'Page' }] as const
+type PeekMode = typeof MODES[number]['value']
+type HeaderLayout = 'full' | 'narrow' | 'compact'
+
+function headerLayout(width: number): HeaderLayout {
+  // Leave room for the host after the fixed-width navigation, mode and action buttons.
+  if (width <= 0 || width >= 460) return 'full'
+  return width >= 320 ? 'narrow' : 'compact'
+}
 
 type ReaderState =
   | { status: 'loading' }
@@ -139,7 +149,7 @@ export function LinkPeekPane({
   sourceNodeId,
   onClose,
   navigation,
-  paneActions,
+  renderPaneActions,
   paneId,
   active = true,
   visible = true,
@@ -152,7 +162,7 @@ export function LinkPeekPane({
   onOpenRight?: (href: string) => void
   /** Starts a skill on a bullet of the outline; Summarize needs it. */
   onRunSkill?: (request: { skillId: string; invocationNodeId: string; prompt: string }) => void
-  paneActions?: React.ReactNode
+  renderPaneActions?: (overflow: PaneMenuAction[]) => ReactNode
   editor: Editor | null
   href: string
   sourceNodeId?: string
@@ -174,10 +184,12 @@ export function LinkPeekPane({
   const nativeUrl = useRef<string | null>(null)
   const [readerLink, setReaderLink] = useState<{ href: string; x: number; y: number } | null>(null)
   const paneRef = useRef<HTMLElement>(null)
-  const [compactHeader, setCompactHeader] = useState(false)
+  const [layout, setLayout] = useState<HeaderLayout>('full')
+  const overflowActions = Boolean(renderPaneActions) && layout !== 'full'
+  const compactHeader = overflowActions && layout === 'compact'
   useLayoutEffect(() => {
     if (!paneRef.current) return
-    const measure = () => { const width = paneRef.current!.getBoundingClientRect().width; setCompactHeader(width > 0 && width < 300) }
+    const measure = () => setLayout(headerLayout(paneRef.current!.getBoundingClientRect().width))
     const observer = new ResizeObserver(measure)
     observer.observe(paneRef.current)
     measure()
@@ -196,7 +208,12 @@ export function LinkPeekPane({
   const pageAdmission = useRef({ mode: 'reader' as PeekMode, resourceToken: -1 })
   const [page, setPage] = useState<PageState | null>(null)
   const [pageError, setPageError] = useState<string | null>(null)
-  const [pageStill, setPageStill] = useState<string | null>(null)
+  const stillRef = useRef<HTMLImageElement>(null)
+  const activeRef = useRef(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+    invalidatePageGeometry()
+  }, [active])
   /** The reader load already started for `href` and `reloadToken`, if any. */
   const readerLoad = useRef<string | null>(null)
   const readerRef = useRef<HTMLDivElement>(null)
@@ -280,38 +297,11 @@ export function LinkPeekPane({
   }, [href, mode, pageLive, page?.loading, pageError, resourceToken])
 
   useEffect(() => {
-    if (!pageLive || mode !== 'page' || !pageRef.current) return
-    const surface = pageRef.current
-    const resource = lease.current
-    let cancelled = false, covered = false, focused = false, turn = 0, still: string | null = null, placed = ''
-    const release = () => { if (still) URL.revokeObjectURL(still); still = null }
-    const update = () => {
-      const nextCovered = hasPageOverlay()
-      if (nextCovered !== covered) {
-        covered = nextCovered; const current = ++turn
-        if (covered && visible) {
-          focused = false
-          void focusApplication().catch(() => undefined)
-          // Hiding is immediate; a slow snapshot cannot obstruct a dialog.
-          void resource?.snapshot().catch(() => null).then(picture => {
-            if (cancelled || current !== turn) { if (picture) URL.revokeObjectURL(picture); return }
-            release(); still = picture ?? null; setPageStill(still)
-          })
-        } else { release(); setPageStill(null) }
-      }
-      const bounds = boundsOf(surface)
-      const show = visible && !covered && !pageError && !surface.closest('[hidden]')
-      const key = JSON.stringify([bounds, show])
-      if (key === placed) return
-      placed = key
-      void resource?.present(bounds, show).then(() => { if (!cancelled && show && active && !focused && !hasPageOverlay()) { focused = true; return resource?.focus() } }).catch(error => { if (!cancelled) setPageError(errorMessage(error)) })
-    }
-    const stop = observePageGeometry(surface, update)
-    return () => {
-      cancelled = true; turn++; stop(); release(); setPageStill(null)
-      void resource?.present(boundsOf(surface), false).catch(() => undefined)
-    }
-  }, [mode, pageLive, visible, active, pageError, resourceToken])
+    if (!pageLive || mode !== 'page' || !visible || pageError) return
+    if (!lease.current || !pageRef.current || !stillRef.current) return
+    return presentPage(lease.current, pageRef.current, stillRef.current,
+      () => activeRef.current, error => setPageError(errorMessage(error)))
+  }, [mode, pageLive, visible, pageError, resourceToken])
 
   useEffect(() => {
     const onSelectionChange = () => {
@@ -398,6 +388,23 @@ export function LinkPeekPane({
   const secure = currentHref.startsWith('https:')
   const sentences = selection && !inPage ? sentenceCount(selection) : 0
   const published = article?.published ? formatPublished(article.published) : null
+  const reload = {
+    label: 'Reload',
+    disabled: inPage && !pageLive,
+    onSelect: () => inPage ? step('reload') : setReloadToken(token => token + 1),
+  }
+  const copy = {
+    label: copied ? 'Link copied' : 'Copy link',
+    onSelect: () => void copyText(currentHref).then(() => setCopied(true)).catch(() => undefined),
+  }
+  const external = { label: 'Open in browser', onSelect: () => openExternally(currentHref) }
+  const overflow: PaneMenuAction[] = []
+  if (compactHeader) {
+    for (const { value, label } of MODES) {
+      overflow.push({ label, checked: value === mode, onSelect: () => changeMode(value) })
+    }
+  }
+  if (overflowActions) overflow.push(reload, copy, external)
 
   return (
     <aside data-page-owner={owner} ref={paneRef} className={`link-peek-pane${compactHeader ? ' is-compact' : ''}`} aria-label="Link preview">
@@ -420,60 +427,34 @@ export function LinkPeekPane({
         >
           <ArrowRight size={15} />
         </IconButton>
+        {!overflowActions && (
+          <IconButton label={reload.label} disabled={reload.disabled} onClick={reload.onSelect}>
+            <RotateCw size={15} className={inPage && page?.loading ? 'is-spinning' : undefined} />
+          </IconButton>
+        )}
         <div className="link-peek-address" title={currentHref}>
           {secure && <Lock size={12} aria-label="Secure connection" />}
           <span className="link-peek-address-host">{host}</span>
           <span className="link-peek-address-path">{rest}</span>
         </div>
-        {(!compactHeader || !paneActions) && (<SegmentedControl
-          ariaLabel="Peek mode"
-          value={mode}
-          options={[{ value: 'reader', label: 'Reader' }, { value: 'page', label: 'Page' }]}
-          onValueChange={(next) => changeMode(next as PeekMode)}
-        />)}
-        {paneActions ? <div className="web-overflow"><details onToggle={event => event.currentTarget.dataset.paneMenu = event.currentTarget.open ? 'open' : ''}><summary aria-label="Web actions">⋯</summary><div className="pane-menu">{compactHeader && (<SegmentedControl
-          ariaLabel="Peek mode"
-          value={mode}
-          options={[{ value: 'reader', label: 'Reader' }, { value: 'page', label: 'Page' }]}
-          onValueChange={(next) => changeMode(next as PeekMode)}
-        />)}
-        <IconButton
-          label="Reload"
-          disabled={inPage && !pageLive}
-          onClick={() => inPage ? step('reload') : setReloadToken((token) => token + 1)}
-        >
-          <RotateCw size={15} className={inPage && page?.loading ? 'is-spinning' : undefined} />
-        </IconButton>
-        <IconButton
-          label={copied ? 'Link copied' : 'Copy link'}
-          onClick={() => void copyText(currentHref).then(() => setCopied(true)).catch(() => undefined)}
-        >
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-        </IconButton>
-        <IconButton label="Open in browser" onClick={() => openExternally(currentHref)}>
-          <ArrowUpRight size={15} />
-        </IconButton>
-</div></details></div> : <>        <IconButton
-          label="Reload"
-          disabled={inPage && !pageLive}
-          onClick={() => inPage ? step('reload') : setReloadToken((token) => token + 1)}
-        >
-          <RotateCw size={15} className={inPage && page?.loading ? 'is-spinning' : undefined} />
-        </IconButton>
-        <IconButton
-          label={copied ? 'Link copied' : 'Copy link'}
-          onClick={() => void copyText(currentHref).then(() => setCopied(true)).catch(() => undefined)}
-        >
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-        </IconButton>
-        <IconButton label="Open in browser" onClick={() => openExternally(currentHref)}>
-          <ArrowUpRight size={15} />
-        </IconButton>
-        <IconButton label="Close preview" data-preserve-pane-focus onMouseDown={event => event.preventDefault()} onClick={onClose}>
-          <X size={15} />
-        </IconButton>
-</>}
-        {paneActions}
+        {!compactHeader && (
+          <SegmentedControl ariaLabel="Peek mode" value={mode} options={MODES} onValueChange={changeMode} />
+        )}
+        {!overflowActions && (
+          <>
+            <IconButton label={copy.label} onClick={copy.onSelect}>
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+            </IconButton>
+            <IconButton label={external.label} onClick={external.onSelect}>
+              <ArrowUpRight size={15} />
+            </IconButton>
+          </>
+        )}
+        {renderPaneActions ? renderPaneActions(overflow) : (
+          <IconButton label="Close preview" data-preserve-pane-focus onMouseDown={event => event.preventDefault()} onClick={onClose}>
+            <X size={15} />
+          </IconButton>
+        )}
       </div>
 
       <div className="link-peek-reader" onContextMenu={event => {
@@ -486,12 +467,12 @@ export function LinkPeekPane({
         )}
         {state.status === 'error' && (
           <div className="link-peek-status is-error" role="alert">
-            <strong>No reader view for this page.</strong>
+            <strong>Reader view unavailable</strong>
             <span>{state.message}</span>
             <div className="link-peek-status-actions">
-              <Button size="sm" onClick={() => setReloadToken((token) => token + 1)}>Retry</Button>
-              <Button size="sm" onClick={() => changeMode('page')}>Show page</Button>
-              <Button size="sm" onClick={() => openExternally(currentHref)}>Open in browser</Button>
+              {pageLive && <Button size="sm" variant="primary" onClick={() => changeMode('page')}>Show page</Button>}
+              <Button size="sm" onClick={external.onSelect}>Open in browser</Button>
+              <Button size="sm" onClick={reload.onSelect}>Retry</Button>
             </div>
           </div>
         )}
@@ -514,7 +495,7 @@ export function LinkPeekPane({
         <div className="link-peek-page" ref={pageRef}>
           {/* The live page is a native view drawn over this box; what is here
               shows only while it loads, or when it cannot be shown at all. */}
-          {pageStill && <img className="link-peek-page-still" src={pageStill} alt="" />}
+          <img ref={stillRef} className="link-peek-page-still" hidden alt="" />
           {(!pageLive || pageError) && (
             <div className="link-peek-status" role={pageError ? 'alert' : 'status'}>
               <strong>{pageError ? 'This page could not be shown here.' : 'Live pages open in the desktop app.'}</strong>
@@ -553,12 +534,13 @@ export function LinkPeekPane({
           </Button>
           <Button
             variant="agent"
+            aria-label="Summarize into outline"
             icon={<Sparkles aria-hidden="true" />}
             disabled={!target || !summarySkill}
             title={summarySkill ? `Run /${summarySkill.label} on this page` : 'Add a skill in Settings first'}
             onClick={summarize}
           >
-            Summarize into outline
+            <span>Summarize<span className="link-peek-summary-suffix"> into outline</span></span>
           </Button>
         </div>
       </div>
