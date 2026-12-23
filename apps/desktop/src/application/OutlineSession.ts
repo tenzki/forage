@@ -1,13 +1,14 @@
 import {
   buildDocumentRepairEvent,
   createInitialOutlineState,
+  reduceOutlineEvent,
   replayOutlineEvents,
   sha256Hex,
   type OutlineState,
 } from '@forage/domain'
 import type { EventEnvelope } from '@forage/domain'
 import { EMPTY_DOC, normalizeOutlinerDoc } from '../editor/emptyDoc'
-import { finalizeDocumentEvent, type CapturedEditorEvent } from '../editor/eventCapture'
+import { finalizeDocumentEvent, rebaseCapturedEvents, type CapturedEditorEvent } from '../editor/eventCapture'
 import {
   loadPersistentHistory,
   type PersistentHistoryState,
@@ -50,6 +51,8 @@ export interface OutlineSessionStatus {
   storageBackend: StorageBackend
   saveError: string | null
   maintenanceError: string | null
+  /** Edits made during a synchronization that no longer had a place in the outline. */
+  discardedEditError: string | null
   streamSupported: boolean | null
 }
 
@@ -78,9 +81,14 @@ export interface SessionSyncEngine {
   state: SyncState
   historyInvalidated: boolean
   appliedEvents?: EventEnvelope[]
+  /** The stored outline changed, whatever state the synchronization ended in. */
+  outlineChanged?: boolean
   streamSupported?: boolean | null
   sync(streamed?: StreamedBatch): Promise<void>
 }
+
+/** An edit waiting to be stored. A synchronization may rebase or discard a captured one. */
+type QueuedEdit = { captured: CapturedEditorEvent | null } | { event: EventEnvelope }
 
 export type ProjectionListener = (projection: SynchronizedOutline) => void | Promise<void>
 
@@ -112,6 +120,7 @@ export class OutlineSession {
   private localSequence = 0
   private serverRevision = 0
   private appendQueue: Promise<void> = Promise.resolve()
+  private readonly queuedEdits = new Set<QueuedEdit>()
   private failedOperations: Array<() => Promise<void>> = []
   private persistenceBlocked = false
   private checkpointInProgress = false
@@ -127,6 +136,7 @@ export class OutlineSession {
     storageBackend: { kind: 'local' },
     saveError: null,
     maintenanceError: null,
+    discardedEditError: null,
     streamSupported: null,
   }
 
@@ -314,12 +324,14 @@ export class OutlineSession {
   }
 
   append(event: EventEnvelope): Promise<void> {
-    return this.enqueueOperation(() => this.persistEventNow(event))
+    return this.enqueueEdit({ event }, () => this.persistEventNow(event))
   }
 
   persistCaptured(captured: CapturedEditorEvent): Promise<void> {
-    return this.enqueueOperation(async () => {
-      const event = await finalizeDocumentEvent(captured)
+    const edit: { captured: CapturedEditorEvent | null } = { captured }
+    return this.enqueueEdit(edit, async () => {
+      if (!edit.captured) return
+      const event = await finalizeDocumentEvent(edit.captured)
       await this.persistEventNow(event)
       if (event.type === 'document.steps_applied') {
         for (const reference of createAssetReferenceEvents(event, this.nextId)) {
@@ -331,6 +343,10 @@ export class OutlineSession {
 
   dismissSaveError(): void {
     this.updateStatus({ saveError: null })
+  }
+
+  dismissDiscardedEditError(): void {
+    this.updateStatus({ discardedEditError: null })
   }
 
   dismissMaintenanceError(): void {
@@ -456,10 +472,14 @@ export class OutlineSession {
       const engine = this.createSyncEngine()
       await engine.sync(streamed)
       this.recordStreamSupport(engine)
-      if (engine.state.kind !== 'up-to-date') return null
-      this.serverRevision = engine.state.revision
+      const upToDate = engine.state.kind === 'up-to-date'
+      // Later edits must build on what is stored, so it is projected even after a failure.
+      if (!upToDate && !engine.outlineChanged) return null
       const replay = await this.repository.loadReplayInput(this.identityValue.outlineId)
       if (!replay) return null
+      this.serverRevision = engine.state.kind === 'up-to-date'
+        ? engine.state.revision
+        : Math.max(replay.checkpoint.serverRevision, ...replay.events.map((event) => event.revision ?? 0))
       let state = replayOutlineEvents(replay.state, replay.events)
       const normalizedDoc = normalizeOutlinerDoc(
         state.doc as JsonValue,
@@ -467,7 +487,7 @@ export class OutlineSession {
       ) as Record<string, unknown>
       const repair = await buildDocumentRepairEvent(state, normalizedDoc, {
         ...this.identityValue,
-        baseRevision: engine.state.revision,
+        baseRevision: this.serverRevision,
         nextEventId: this.nextId,
         now: this.now,
       })
@@ -477,15 +497,52 @@ export class OutlineSession {
         state = repair.state
         historyInvalidated = true
       }
+      // Nothing may await between here and the first listener: an edit made in between would
+      // still be based on the document that the projection replaces.
+      state = this.carryQueuedEdits(state)
       const result = { state, historyInvalidated, appliedEvents: engine.appliedEvents ?? [] }
       for (const listener of [...this.projectionListeners]) await listener(result)
-      return result
+      return upToDate ? result : null
     } catch (error) {
       this.updateStatus({
         syncState: { kind: 'server-unavailable', message: errorMessage(error) },
       })
       return null
     }
+  }
+
+  /**
+   * Move the edits made during this synchronization onto its outcome. They wait behind it in
+   * the queue and were captured against the document it replaces. Returns the outline with
+   * them applied, which is what the editor must show.
+   */
+  private carryQueuedEdits(synchronized: OutlineState): OutlineState {
+    if (this.queuedEdits.size === 0) return synchronized
+    const edits = [...this.queuedEdits]
+    const captured = edits.filter((edit) => 'captured' in edit).filter((edit) => edit.captured !== null)
+    let rebased: ReturnType<typeof rebaseCapturedEvents>
+    try {
+      rebased = rebaseCapturedEvents(captured.map((edit) => edit.captured!), synchronized.doc)
+    } catch {
+      rebased = { events: captured.map(() => null), document: synchronized.doc }
+    }
+    captured.forEach((edit, index) => { edit.captured = rebased.events[index] })
+    if (rebased.events.includes(null)) {
+      this.updateStatus({
+        discardedEditError: 'An edit made during synchronization could not be kept, because another device changed or removed the same text.',
+      })
+    }
+    let state: OutlineState = { ...synchronized, doc: rebased.document }
+    for (const edit of edits) {
+      if ('event' in edit) state = reduceOutlineEvent(state, edit.event)
+      else if (edit.captured?.type === 'trash.entry_added') {
+        state = { ...state, trash: [...state.trash, edit.captured.payload.entry] }
+      } else if (edit.captured?.type === 'trash.entry_restored') {
+        const { entryId } = edit.captured.payload
+        state = { ...state, trash: state.trash.filter((entry) => entry.id !== entryId) }
+      }
+    }
+    return state
   }
 
   private createSyncEngine(): SessionSyncEngine {
@@ -495,8 +552,10 @@ export class OutlineSession {
     })
   }
 
-  private enqueueOperation(operation: () => Promise<void>): Promise<void> {
+  private enqueueEdit(edit: QueuedEdit, operation: () => Promise<void>): Promise<void> {
+    this.queuedEdits.add(edit)
     const queued = this.appendQueue.then(async () => {
+      this.queuedEdits.delete(edit)
       if (this.persistenceBlocked) {
         this.failedOperations.push(operation)
         return

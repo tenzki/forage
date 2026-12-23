@@ -11,7 +11,7 @@ import {
 import {
   captureStepBatch,
   createReplayOutlineSchema,
-  documentChangeSteps,
+  documentRegionSteps,
   repairSystemNodes,
   rebaseSerializedSteps,
   type SerializedStepBatch,
@@ -69,6 +69,13 @@ export interface SyncTransport {
   >
 }
 
+/** The protocol accepts at most this many events in one push. */
+const PUSH_PAGE_SIZE = 100
+/** The native store returns at most this many pending events in one call. */
+const PENDING_READ_LIMIT = 1_000
+/** Consecutive rebases before giving up until the next synchronization. */
+const MAX_REBASES = 5
+
 /** The outline stream protocol version this client speaks. */
 export const STREAM_VERSION = 1
 
@@ -115,6 +122,11 @@ export class DesktopSyncEngine {
   historyInvalidated = false
   appliedEvents: EventEnvelope[] = []
   /**
+   * Whether the stored outline changed beneath the editor. It can be true in any final state:
+   * remote events stay stored when a later request fails.
+   */
+  outlineChanged = false
+  /**
    * Whether the server offers an outline stream this client understands, or
    * `null` when no synchronization has reached the status endpoint yet.
    */
@@ -130,13 +142,14 @@ export class DesktopSyncEngine {
   async sync(streamed?: StreamedBatch): Promise<void> {
     this.historyInvalidated = false
     this.appliedEvents = []
+    this.outlineChanged = false
     if (await this.repository.storageMode() === 'local') {
       this.transition({ kind: 'local-only' })
       return
     }
-    if (streamed && await this.ingestStreamed(streamed)) return
-    this.transition({ kind: 'connecting' })
     try {
+      if (streamed && await this.ingestStreamed(streamed)) return
+      this.transition({ kind: 'connecting' })
       const status = await this.transport.status()
       this.streamSupported = (status.streamVersions ?? []).includes(STREAM_VERSION)
       if (!status.apiVersions.includes(1) || status.documentSchemaVersion !== 1 || compareVersions(this.clientVersion, status.minimumClientVersion) < 0) {
@@ -175,15 +188,11 @@ export class DesktopSyncEngine {
         revision = Math.max(replay.checkpoint.serverRevision, ...replay.events.map((event) => event.revision ?? 0))
       }
 
-      let pending = await this.repository.pending(outlineId, 100)
-      if (pending.length > 0) {
-        while (pending.length > 0) {
-          revision = await this.pushPending(outlineId, revision, pending)
-          if (this.state.kind === 'conflict') return
-          if (pending.length < 100) break
-          pending = await this.repository.pending(outlineId, 100)
-        }
-        if (this.state.kind === 'conflict') return
+      const outbox = await this.readOutbox(outlineId)
+      if (outbox.length > 0) {
+        const pushed = await this.pushOutbox(outlineId, revision, outbox)
+        if (pushed === null) return
+        revision = pushed.serverAhead ? await this.pullAll(outlineId, pushed.revision) : pushed.revision
       } else {
         revision = await this.pullAll(outlineId, revision, replay)
       }
@@ -233,9 +242,10 @@ export class DesktopSyncEngine {
     for (const event of events) {
       const parsed = parseEventEnvelope(event)
       requireSupportedAgentEvent(parsed)
-      this.appliedEvents.push(parsed)
       projected = reduceOutlineEvent(projected, parsed)
       await this.repository.append(parsed)
+      this.appliedEvents.push(parsed)
+      this.outlineChanged = true
       if (invalidatesDocumentHistory(parsed)) this.historyInvalidated = true
       cursor = Math.max(cursor, parsed.revision ?? cursor)
     }
@@ -258,29 +268,76 @@ export class DesktopSyncEngine {
     }
   }
 
-  private async pushPending(outlineId: string, baseRevision: number, records: StoredEventRecord[]): Promise<number> {
-    const pending = records.map((record) => parseEventEnvelope(record.envelope))
-    const response = await this.transport.push(baseRevision, pending)
-    if (response.status === 'accepted') {
-      await this.repository.acknowledge(
-        outlineId,
-        response.acknowledgements.map((item) => [item.eventId, item.revision]),
-      )
-      return response.currentRevision
+  /** Every event the server has not acknowledged, in order. */
+  private async readOutbox(outlineId: string): Promise<EventEnvelope[]> {
+    let records = await this.repository.pending(outlineId, PENDING_READ_LIMIT)
+    if (records.length >= PENDING_READ_LIMIT) {
+      records = (await this.repository.eventsAfter(outlineId, records[0].localSequence - 1))
+        .filter((record) => record.status === 'pending' && !record.supersededBy)
     }
+    return records.map((record) => parseEventEnvelope(record.envelope))
+  }
 
+  /**
+   * Push the outbox in pages, rebasing what remains whenever the server is ahead. Returns the
+   * last revision known locally, or null when a conflict stopped the push.
+   */
+  private async pushOutbox(
+    outlineId: string,
+    baseRevision: number,
+    events: EventEnvelope[],
+  ): Promise<{ revision: number; serverAhead: boolean } | null> {
+    let outbox = events
+    let revision = baseRevision
+    let serverRevision = baseRevision
+    let rebases = 0
+    while (outbox.length > 0) {
+      const page = outbox.slice(0, PUSH_PAGE_SIZE)
+      const response = await this.transport.push(revision, page)
+      if (response.status === 'accepted') {
+        await this.repository.acknowledge(
+          outlineId,
+          response.acknowledgements.map((item) => [item.eventId, item.revision]),
+        )
+        // A retried page is acknowledged at its original revisions, which may precede changes
+        // this device has not pulled.
+        revision = Math.max(revision, ...response.acknowledgements.map((item) => item.revision))
+        serverRevision = response.currentRevision
+        outbox = outbox.slice(page.length)
+        continue
+      }
+      rebases += 1
+      if (rebases > MAX_REBASES) throw new Error('The server kept changing during synchronization.')
+      const rebased = await this.rebaseOutbox(outlineId, outbox, response)
+      if (!rebased) return null
+      outbox = rebased.outbox
+      revision = rebased.revision
+      serverRevision = Math.max(serverRevision, revision)
+    }
+    return { revision, serverAhead: serverRevision > revision }
+  }
+
+  /**
+   * Rebase the entire outbox over the server's changes and store the outcome in one
+   * transaction before anything is pushed. Rebasing only part of it would leave later events
+   * built on a document that no longer exists, and pushing first would lose the replacement
+   * ids with the response, so that a retry applied the edits again.
+   */
+  private async rebaseOutbox(
+    outlineId: string,
+    outbox: EventEnvelope[],
+    response: { currentRevision: number; pullAfterRevision: number },
+  ): Promise<{ outbox: EventEnvelope[]; revision: number } | null> {
     const replayBeforeRemote = await this.repository.loadReplayInput(outlineId)
     if (!replayBeforeRemote) throw new Error('A local checkpoint is required before rebase.')
-    const recordsAfterCheckpoint = await this.repository.eventsAfter(
-      outlineId,
-      replayBeforeRemote.checkpoint.localSequence,
+    const outboxIds = new Set(outbox.map((event) => event.id))
+    let baseState = replayOutlineEvents(
+      replayBeforeRemote.state,
+      replayBeforeRemote.events.filter((event) => !outboxIds.has(event.id)),
     )
-    const allPendingIds = new Set(recordsAfterCheckpoint
-      .filter((record) => record.status === 'pending' && !record.supersededBy)
-      .map((record) => record.id))
-    const acceptedBeforeRemote = replayBeforeRemote.events.filter((event) => !allPendingIds.has(event.id))
-    const baseState = replayOutlineEvents(replayBeforeRemote.state, acceptedBeforeRemote)
     const missingEvents: EventEnvelope[] = []
+    const acknowledgements: Array<[string, number]> = []
+    let pending = outbox
     let validatedRemoteState = baseState
     let cursor = response.pullAfterRevision
     let replacementBase = response.currentRevision
@@ -290,9 +347,19 @@ export class DesktopSyncEngine {
         const parsed = parseEventEnvelope(event)
         requireSupportedAgentEvent(parsed)
         validatedRemoteState = reduceOutlineEvent(validatedRemoteState, parsed)
-        missingEvents.push(parsed)
-        this.appliedEvents.push(parsed)
         cursor = Math.max(cursor, parsed.revision ?? cursor)
+        if (!outboxIds.has(parsed.id)) {
+          missingEvents.push(parsed)
+          continue
+        }
+        // The server accepted this event earlier, but its response never arrived. It was
+        // accepted on the revision this device knew, so nothing can precede it.
+        if (missingEvents.length > 0 || pending[0]?.id !== parsed.id || parsed.revision === undefined) {
+          throw new Error('The server returned local events out of order.')
+        }
+        acknowledgements.push([parsed.id, parsed.revision])
+        pending = pending.slice(1)
+        baseState = validatedRemoteState
       }
       replacementBase = page.currentRevision
       if (page.nextAfterRevision === null) break
@@ -302,9 +369,9 @@ export class DesktopSyncEngine {
     let rebasedState = replayOutlineEvents(baseState, missingEvents)
     const replacements: EventEnvelope[] = []
     for (const event of pending) {
-      if (event.type === 'note.created') {
+      if (event.type === 'note.created' || isPositionIndependent(event)) {
         const replacement = parseEventEnvelope({
-          ...event,
+          ...withoutDuplicateShortcut(event, rebasedState),
           id: crypto.randomUUID(),
           baseRevision: replacementBase,
           revision: undefined,
@@ -321,7 +388,7 @@ export class DesktopSyncEngine {
           message: 'A pending domain change could not be safely transformed automatically.',
           eventIds: pending.map((candidate) => candidate.id),
         })
-        return replacementBase
+        return null
       }
       const schema = createReplayOutlineSchema(originalState.schemaEpoch)
       const originalDocument = schema.nodeFromJSON(originalState.doc)
@@ -350,15 +417,15 @@ export class DesktopSyncEngine {
           rebasingEvent = event
           const rebasingDocumentPayload = eventDocumentPayload(rebasingEvent)
           if (!rebasingDocumentPayload) throw new Error('The rebased event lost its document payload.')
-          rebased = rebaseSerializedSteps(originalDocument, rebasingDocumentPayload, documentChangeSteps(originalDocument, remoteDocument))
+          rebased = rebaseSerializedSteps(originalDocument, rebasingDocumentPayload, documentRegionSteps(originalDocument, remoteDocument))
         }
       } catch {
         this.transition({ kind: 'conflict', message: 'The local edit overlaps a remote edit and could not be preserved.', eventIds: [event.id] })
-        return replacementBase
+        return null
       }
       if (rebased.steps.length === 0) {
         this.transition({ kind: 'conflict', message: 'The local edit was removed by a conflicting remote edit.', eventIds: [event.id] })
-        return replacementBase
+        return null
       }
       const rebasedProjection = event.origin === 'migration'
         ? repairSystemNodes(rebased.doc.toJSON() as Record<string, unknown>, () => {
@@ -390,21 +457,18 @@ export class DesktopSyncEngine {
       rebasedState = nextRebasedState
       replacements.push(replacement)
     }
-    const retry = await this.transport.push(replacementBase, replacements)
-    if (retry.status !== 'accepted') {
-      this.transition({ kind: 'conflict', message: 'The server changed again during rebase.', eventIds: replacements.map((event) => event.id) })
-      return retry.currentRevision
-    }
     await this.repository.commitRebase(outlineId, {
       pulledEvents: missingEvents,
       replacements: replacements.map((event, index) => ({ originalId: pending[index].id, event })),
       pulledRevision: cursor,
-      acknowledgements: retry.acknowledgements.map((item) => [item.eventId, item.revision]),
+      acknowledgements,
     })
+    this.outlineChanged = true
+    this.appliedEvents.push(...missingEvents)
     if (missingEvents.some(invalidatesDocumentHistory) || pending.some(invalidatesDocumentHistory)) {
       this.historyInvalidated = true
     }
-    return retry.currentRevision
+    return { outbox: replacements, revision: cursor }
   }
 
   private transition(state: SyncState): void {
@@ -417,6 +481,36 @@ function requireSupportedAgentEvent(event: EventEnvelope): void {
   // Version 2 is an agent result that replaces a call's previous version.
   const supported = event.type === 'agent.result_committed' ? [1, 2] : [1]
   if (event.origin === 'agent' && !supported.includes(event.eventVersion)) throw new NativeCommandError('upgrade_required', 'upgrade_required: unsupported agent event version')
+}
+
+/**
+ * Whether an event changes only shortcuts, Trash entries or asset references. These address
+ * their target by id, so they hold after any remote change.
+ */
+function isPositionIndependent(event: EventEnvelope): boolean {
+  switch (event.type) {
+    case 'shortcut.created':
+    case 'shortcut.updated':
+    case 'shortcut.deleted':
+    case 'shortcuts.reordered':
+    case 'trash.entry_purged':
+    case 'asset.reference_added':
+      return true
+    case 'trash.entry_added':
+    case 'trash.entry_restored':
+      return !event.payload.document
+    default:
+      return false
+  }
+}
+
+/** A shortcut's id comes from its target, so another device may have added the same one. */
+function withoutDuplicateShortcut(event: EventEnvelope, state: OutlineState): EventEnvelope {
+  if (event.type !== 'shortcut.created') return event
+  const { shortcut } = event.payload
+  return state.shortcuts.some((existing) => existing.id === shortcut.id)
+    ? { ...event, type: 'shortcut.updated', payload: { shortcut } }
+    : event
 }
 
 function isDocumentEvent(event: EventEnvelope): event is Extract<EventEnvelope, {

@@ -3,6 +3,9 @@ import type { Transaction } from '@tiptap/pm/state'
 import {
   applySerializedSteps,
   captureStepBatch,
+  createOutlineSchema,
+  documentRegionSteps,
+  rebaseStepBatches,
   type SerializedStepBatch,
 } from '@forage/document'
 import {
@@ -181,6 +184,51 @@ export function captureDocumentEvent(
       ...(compensation ? { targetEventIds: compensation.targetEventIds } : {}),
     },
   }, documents)
+}
+
+/**
+ * Rebase consecutive captured edits that are not stored yet onto a document that replaces the
+ * one they were made in. An edit whose target no longer exists yields null.
+ */
+export function rebaseCapturedEvents(
+  events: readonly CapturedEditorEvent[],
+  document: Record<string, unknown>,
+): { events: Array<CapturedEditorEvent | null>; document: Record<string, unknown> } {
+  if (events.length === 0) return { events: [], document }
+  const base = capturedDocuments.get(events[0])?.before ?? createOutlineSchema().nodeFromJSON(events[0].before)
+  let before = base.type.schema.nodeFromJSON(document)
+  const batches = rebaseStepBatches(
+    base,
+    events.map((event) => 'document' in event.payload ? event.payload.document : event.payload),
+    documentRegionSteps(base, before),
+  )
+  const rebased = events.map((event, index) => {
+    const { doc: after, steps, inverseSteps } = batches[index]
+    const documents = { before, after }
+    before = after
+    if (steps.length === 0) return null
+    const envelope = Object.fromEntries(Object.keys(event)
+      .filter((key) => key !== 'before' && key !== 'after')
+      .map((key) => [key, (event as unknown as Record<string, unknown>)[key]])) as Omit<CapturedEditorEvent, 'before' | 'after'>
+    const payload = event.type === 'trash.entry_added'
+      ? { entry: currentTrashEntry(event.payload.entry, documents.before), document: { steps, inverseSteps } }
+      : event.type === 'trash.entry_restored'
+        ? { ...event.payload, document: { steps, inverseSteps } }
+        : { ...event.payload, steps, inverseSteps }
+    return withDocuments({ ...envelope, payload } as typeof envelope, documents) as CapturedEditorEvent
+  })
+  return { events: rebased, document: before.toJSON() as Record<string, unknown> }
+}
+
+/** A trashed branch keeps the text it had when it left the document, including remote edits. */
+function currentTrashEntry(entry: Record<string, unknown>, document: ProseMirrorNode): Record<string, unknown> {
+  const nodeId = (entry.node as { attrs?: { nodeId?: unknown } } | undefined)?.attrs?.nodeId
+  let current: ProseMirrorNode | null = null
+  document.descendants((node) => {
+    if (node.type.name === 'listItem' && node.attrs.nodeId === nodeId) current = node
+    return current === null
+  })
+  return current ? { ...entry, node: (current as ProseMirrorNode).toJSON() } : entry
 }
 
 export async function finalizeDocumentEvent(

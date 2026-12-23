@@ -147,6 +147,36 @@ fn commits_an_accepted_rebase_as_one_local_transaction() {
 }
 
 #[test]
+fn stores_rebased_events_as_pending_until_the_server_acknowledges_them() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    store.append(&event("event-sent", 0)).expect("append sent");
+    store.append(&event("event-old", 0)).expect("append original");
+    let mut pulled = event("event-remote", 1);
+    pulled.status = "accepted".to_string();
+    pulled.server_revision = Some(2);
+
+    store
+        .commit_rebase(
+            "outline-1",
+            &[pulled],
+            &[("event-old".to_string(), event("event-new", 2))],
+            2,
+            &[("event-sent", 1)],
+        )
+        .expect("commit rebase");
+
+    let pending = store.pending_events("outline-1", 100).expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].record.id, "event-new");
+    let sent = store.event("event-sent").expect("sent event").unwrap();
+    assert_eq!(sent.status, "accepted");
+    assert_eq!(sent.server_revision, Some(1));
+
+    store.acknowledge_batch("outline-1", &[("event-new", 3)]).expect("acknowledge");
+    assert!(store.pending_events("outline-1", 100).expect("pending").is_empty());
+}
+
+#[test]
 fn rolls_back_every_local_rebase_write_when_one_event_conflicts() {
     let store = EventStore::open_in_memory().expect("open event store");
     store

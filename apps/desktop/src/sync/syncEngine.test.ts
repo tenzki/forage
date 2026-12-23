@@ -353,15 +353,9 @@ describe('desktop synchronization state machine', () => {
 
   it('does not store pulled events when a pending event cannot be rebased', async () => {
     const repo = repository('server')
-    const pending: EventEnvelope = {
-      id: 'local-shortcut', outlineId: 'outline-1', actorId: 'owner-1', deviceId: 'device-1',
-      type: 'shortcut.created', eventVersion: 1, documentVersion: 1, schemaEpoch: 1,
-      baseRevision: 0, origin: 'desktop', occurredAt: '2026-08-30T12:00:00.000Z',
-      payload: { shortcut: { id: 'shortcut-1', kind: 'node', nodeId: 'inbox' } },
-    }
     const schema = createOutlineSchema()
     const base = schema.nodeFromJSON(initialState.doc)
-    const remoteTransaction = EditorState.create({ schema, doc: base }).tr.insertText('R', 8)
+    const remoteTransaction = EditorState.create({ schema, doc: base }).tr.delete(3, 8)
     const remote: EventEnvelope = {
       id: 'remote-doc', outlineId: 'outline-1', actorId: 'owner-1', deviceId: 'device-2',
       type: 'document.steps_applied', eventVersion: 1, documentVersion: 1, schemaEpoch: 1,
@@ -371,6 +365,17 @@ describe('desktop synchronization state machine', () => {
         ...captureStepBatch(base, remoteTransaction.steps),
         beforeHash: sha256HexSync(canonicalJson(base.toJSON())),
         afterHash: sha256HexSync(canonicalJson(remoteTransaction.doc.toJSON())),
+      },
+    }
+    const localTransaction = EditorState.create({ schema, doc: base }).tr.insertText('L', 5)
+    const pending: EventEnvelope = {
+      id: 'local-doc', outlineId: 'outline-1', actorId: 'owner-1', deviceId: 'device-1',
+      type: 'document.steps_applied', eventVersion: 1, documentVersion: 1, schemaEpoch: 1,
+      baseRevision: 0, origin: 'desktop', occurredAt: '2026-08-30T12:00:00.000Z', changeGroupId: 'local-doc',
+      payload: {
+        ...captureStepBatch(base, localTransaction.steps),
+        beforeHash: sha256HexSync(canonicalJson(base.toJSON())),
+        afterHash: sha256HexSync(canonicalJson(localTransaction.doc.toJSON())),
       },
     }
     const record = {
@@ -405,7 +410,7 @@ describe('desktop synchronization state machine', () => {
     expect(repo.calls.supersede).not.toHaveBeenCalled()
   })
 
-  it('builds a stale-push base without later pending records outside the first batch', async () => {
+  it('rebases pending records beyond the first push page', async () => {
     const repo = repository('server')
     const pending = Array.from({ length: 101 }, (_, index) => noteEvent(
       `local-note-${index}`,
@@ -423,11 +428,7 @@ describe('desktop synchronization state machine', () => {
       state: initialState, events: pending,
     })
     repo.eventsAfter = async () => records
-    let pendingReads = 0
-    repo.pending = async () => {
-      pendingReads += 1
-      return pendingReads === 1 ? records.slice(0, 100) : []
-    }
+    repo.pending = async (_outlineId, limit = 100) => records.slice(0, limit)
     const schema = createOutlineSchema()
     const base = schema.nodeFromJSON(initialState.doc)
     const remoteTransaction = EditorState.create({ schema, doc: base }).tr.insertText('R', 8)
@@ -450,13 +451,13 @@ describe('desktop synchronization state machine', () => {
       checkpoint: async () => ({ checkpoint: { id: 'checkpoint', outlineId: 'outline-1', documentVersion: 1,
         schemaEpoch: 1, revision: 0, integrityHash: await sha256Hex(canonicalJson(initialState)), state: initialState } }),
       pull: async () => ({ events: [remote], currentRevision: 1, nextAfterRevision: null }),
-      push: async (_baseRevision, events) => {
+      push: async (baseRevision, events) => {
         pushes += 1
         if (pushes === 1) return { status: 'rebase_required', currentRevision: 1, pullAfterRevision: 0 }
         return {
           status: 'accepted',
-          acknowledgements: events.map((event, index) => ({ eventId: event.id, revision: index + 2 })),
-          currentRevision: events.length + 1,
+          acknowledgements: events.map((event, index) => ({ eventId: event.id, revision: baseRevision + index + 1 })),
+          currentRevision: baseRevision + events.length,
         }
       },
     }
@@ -465,7 +466,7 @@ describe('desktop synchronization state machine', () => {
     await engine.sync()
 
     expect(engine.state.kind).toBe('up-to-date')
-    expect(repo.calls.supersede).toHaveBeenCalledTimes(100)
+    expect(repo.calls.supersede).toHaveBeenCalledTimes(101)
     expect(engine.historyInvalidated).toBe(true)
   })
 

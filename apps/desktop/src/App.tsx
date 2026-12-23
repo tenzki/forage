@@ -611,7 +611,7 @@ export default function App() {
     )
   }
 
-  const { saveError, maintenanceError, syncState, storageBackend } = sessionStatus
+  const { saveError, maintenanceError, discardedEditError, syncState, storageBackend } = sessionStatus
   const storageBackendLabel = storageBackend.kind === 'server'
     ? `server: ${storageBackend.origin}`
     : 'local'
@@ -659,6 +659,12 @@ export default function App() {
           <span><strong>Outline saved, but its recovery checkpoint could not be refreshed.</strong> {maintenanceError}</span>
           <button onClick={() => void session.retryCheckpoint()}>Retry checkpoint</button>
           <button onClick={() => session.dismissMaintenanceError()}>Dismiss</button>
+        </div>
+      )}
+      {discardedEditError && (
+        <div className="persistence-warning" role="alert">
+          <span><strong>An edit was discarded.</strong> {discardedEditError}</span>
+          <button onClick={() => session.dismissDiscardedEditError()}>Dismiss</button>
         </div>
       )}
       {agentErrorPresence.mounted && visibleAgentError.current && (
