@@ -213,6 +213,14 @@ export class NativeEventRepository {
     return invoke('server_seed_outline', { documentState: state })
   }
 
+  async seedAttempt(outlineId: string): Promise<StoredCheckpoint | null> {
+    return invoke('event_store_seed_attempt', { outlineId })
+  }
+
+  async setSeedAttempt(attempt: StoredCheckpoint | null): Promise<void> {
+    await invoke('event_store_set_seed_attempt', { attempt })
+  }
+
   async markSeeded(outlineId: string, checkpoint: StoredCheckpoint): Promise<void> {
     await invoke('event_store_mark_seeded', { outlineId, checkpoint })
   }

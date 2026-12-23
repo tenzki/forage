@@ -24,6 +24,9 @@ export {
 
 export type TokenScope = 'notes:create' | 'sync' | 'agents:read' | 'agents:execute' | 'agents:manage'
 
+/** Everything a desktop needs to connect in server mode. */
+export const DEVICE_TOKEN_SCOPES: TokenScope[] = ['sync', 'agents:read', 'agents:execute', 'agents:manage']
+
 export interface Principal {
   tokenId: string
   ownerId: string
@@ -189,7 +192,7 @@ export class InMemoryServerRepository implements ServerRepository {
     if (this.ownerId) throw new Error('The one-owner server is already bootstrapped.')
     this.ownerId = `owner_${randomUUID()}`
     const apiToken = this.issueToken('api', ['notes:create'])
-    const deviceToken = this.issueToken('device', ['sync', 'agents:read', 'agents:execute', 'agents:manage'])
+    const deviceToken = this.issueToken('device', DEVICE_TOKEN_SCOPES)
     return { ownerId: this.ownerId, apiToken, deviceToken }
   }
 

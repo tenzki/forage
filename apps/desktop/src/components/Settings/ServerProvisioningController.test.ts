@@ -91,6 +91,8 @@ function setup(options: { enrolled?: boolean; published?: PortableAgentConfigura
     replaceLocalConfiguration: vi.fn(async () => undefined),
     acceptPublishedConfiguration: vi.fn(),
     adoptOutline: vi.fn(async (_onProgress: (progress: { phase: string; assetCount: number }) => void) => ({ assetCount: 2 })),
+    localOutlineId: vi.fn(async () => 'outline-1'),
+    loadServerOutline: vi.fn(async () => undefined),
     rememberedRuns: vi.fn((): Array<{ status: string }> => []),
     openUrl: vi.fn(async () => undefined),
     environmentChanged: vi.fn(),
@@ -209,6 +211,30 @@ describe('server provisioning controller', () => {
     expect(other.controller.getState().alreadySeeded).toBe(false)
   })
 
+  it('offers a second device the outline that the server already holds', async () => {
+    const context = setup({ published: buildServerAgentConfiguration(localConfiguration, 4) })
+    context.dependencies.localOutlineId.mockResolvedValue('outline-of-this-device')
+    await context.controller.enrollServer()
+    expect(context.controller.getState()).toMatchObject({ step: 'copy', alreadySeeded: true })
+    await context.controller.useServerOutline()
+    expect(context.dependencies.loadServerOutline).toHaveBeenCalledWith('outline-1')
+    expect(context.dependencies.adoptOutline).not.toHaveBeenCalled()
+
+    const reopened = setup({ enrolled: true })
+    reopened.dependencies.localOutlineId.mockResolvedValue('outline-of-this-device')
+    await reopened.controller.load()
+    expect(reopened.controller.getState().alreadySeeded).toBe(true)
+  })
+
+  it('changes nothing on this device when the server outline cannot be loaded', async () => {
+    const { controller, dependencies } = await enrolledAtCopyStep({ published: buildServerAgentConfiguration(localConfiguration, 4) })
+    dependencies.loadServerOutline.mockRejectedValueOnce(new Error('server unavailable'))
+    await controller.useServerOutline()
+    expect(controller.getState()).toMatchObject({ step: 'copy', status: 'server unavailable' })
+    expect(dependencies.replaceLocalConfiguration).not.toHaveBeenCalled()
+    expect(dependencies.connection.setStorageMode).not.toHaveBeenCalled()
+  })
+
   it('adopts the server outline and its published configuration', async () => {
     const published = buildServerAgentConfiguration(localConfiguration, 4)
     const { controller, dependencies, server } = await enrolledAtCopyStep({ published })
@@ -235,6 +261,18 @@ describe('server provisioning controller', () => {
     dependencies.connection.test.mockRejectedValueOnce(new Error('Certificate changed.'))
     await controller.verifyServer()
     expect(controller.getState()).toMatchObject({ verified: false, status: 'Certificate changed.', busy: false })
+  })
+
+  it.each([
+    [new NativeCommandError('authentication_required', 'authentication_required'), /did not accept this device token/],
+    [new NativeCommandError('server_rejected', 'Unavailable.', 'authorization_denied'), /cannot open the outline/],
+  ])('explains a refused device token', async (refusal, explanation) => {
+    const { controller, dependencies } = await enrolledAtCopyStep()
+    dependencies.connection.test.mockRejectedValue(refusal)
+    await controller.verifyServer()
+    expect(controller.getState()).toMatchObject({ verified: false, status: expect.stringMatching(explanation) })
+    await controller.testConnection()
+    expect(controller.getState().status).toMatch(explanation)
   })
 
   it('enrolls an API key, publishes compute and closes the wizard', async () => {

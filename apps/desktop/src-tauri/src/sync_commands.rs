@@ -123,9 +123,26 @@ pub async fn server_test_connection(app: AppHandle) -> Result<Value, CommandErro
     connected(&app).await?.test_connection().await.map_err(text)
 }
 
+/// What the user's connection test runs. Unlike `server_test_connection`, it uses the token.
 #[tauri::command]
-pub async fn server_checkpoint(app: AppHandle) -> Result<Value, CommandError> {
-    connected(&app).await?.checkpoint().await.map_err(text)
+pub async fn server_verify_connection(app: AppHandle) -> Result<(), CommandError> {
+    connected(&app).await?.verify_connection().await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn server_checkpoint(
+    app: AppHandle,
+    with_assets: Option<bool>,
+) -> Result<Value, CommandError> {
+    let client = connected(&app).await?;
+    if with_assets.unwrap_or(false) {
+        client
+            .checkpoint_with_assets(&app.state::<NativeState>().asset_store)
+            .await
+    } else {
+        client.checkpoint().await
+    }
+    .map_err(text)
 }
 
 #[tauri::command]

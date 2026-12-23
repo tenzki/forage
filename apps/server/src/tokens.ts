@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { z } from 'zod'
+import { DEVICE_TOKEN_SCOPES } from './repository.js'
 import { CliError, databaseUrl, readEnvironment, runCli } from './cli.js'
 
 const USAGE = [
@@ -49,10 +50,11 @@ await runCli(async () => {
       const kind = parse(z.enum(['api', 'device']), args.get('kind') ?? 'api', 'Pass --kind api or --kind device.')
       const name = parse(z.string().trim().min(1).max(200), args.get('name'), 'Pass --name to label the token.')
       const scope = parse(
-        z.enum(['notes:create', 'sync']),
-        args.get('scope') ?? (kind === 'api' ? 'notes:create' : 'sync'),
+        z.enum(['notes:create', 'sync']).optional(),
+        args.get('scope'),
         'Pass --scope notes:create or --scope sync.',
       )
+      const scopes = scope ? [scope] : kind === 'api' ? ['notes:create'] : DEVICE_TOKEN_SCOPES
       const expiresAt = args.get('expires')
         ? parse(z.iso.datetime({ offset: true }), args.get('expires'), 'Pass --expires as an ISO timestamp with offset.')
         : null
@@ -71,14 +73,11 @@ await runCli(async () => {
         `INSERT INTO credentials(id, owner_id, outline_id, kind, name, secret_hash, scopes, expires_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [id, binding.rows[0].owner_id, binding.rows[0].id, kind, name,
-          createHash('sha256').update(secret).digest('hex'), [scope], expiresAt],
+          createHash('sha256').update(secret).digest('hex'), scopes, expiresAt],
       )
-      process.stdout.write(`${JSON.stringify({ id, token: secret, scope, expiresAt, warning: 'This token is displayed once.' }, null, 2)}\n`)
-      if (kind === 'device') {
-        process.stdout.write(
-          'This token carries a single scope. Desktop server mode also needs agents:read, agents:execute, and agents:manage,\n'
-          + 'which only "pnpm server:bootstrap" issues.\n',
-        )
+      process.stdout.write(`${JSON.stringify({ id, token: secret, scopes, expiresAt, warning: 'This token is displayed once.' }, null, 2)}\n`)
+      if (kind === 'device' && scope) {
+        process.stdout.write('This token carries a single scope. Omit --scope to create a token that connects a desktop.\n')
       }
     }
   } finally {

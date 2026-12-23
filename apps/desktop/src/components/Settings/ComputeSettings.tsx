@@ -5,11 +5,12 @@ import { NativeServerProvisioningStore } from '../../agent/serverProvisioning'
 import { useSettingsStore } from '../../store/settingsStore'
 import { NativeEventRepository } from '../../persistence/eventStore'
 import { adoptLocalOutline } from '../../sync/adoptOutline'
+import { loadServerOutline, NativeSyncTransport } from '../../sync/syncEngine'
 import { serverRunManager } from '../../agent/serverRunManager'
 import { usePublishedServerConfiguration } from '../../agent/serverConfigurationSync'
 import { openUrl } from '../../native/opener'
 import {
-  disconnectServer, enrollServer, serverConnectionInfo, setStorageMode, storageMode, testServerConnection,
+  disconnectServer, enrollServer, serverConnectionInfo, setStorageMode, storageMode, verifyServerConnection,
 } from '../../native/serverConnection'
 import {
   ServerProvisioningController,
@@ -36,7 +37,7 @@ function applicationDependencies(environmentChanged: () => void): ServerProvisio
       info: serverConnectionInfo,
       enroll: enrollServer,
       setStorageMode,
-      test: testServerConnection,
+      test: verifyServerConnection,
       disconnect: disconnectServer,
     },
     transport: new TauriServerAgentTransport(),
@@ -53,6 +54,10 @@ function applicationDependencies(environmentChanged: () => void): ServerProvisio
       const identity = await repository.identity()
       return adoptLocalOutline(repository, identity.outlineId, onProgress)
     },
+    localOutlineId: async () => (await new NativeEventRepository().identity()).outlineId,
+    loadServerOutline: (outlineId) => (
+      loadServerOutline(new NativeEventRepository(), new NativeSyncTransport(), outlineId)
+    ),
     rememberedRuns: () => serverRunManager.remembered(),
     openUrl,
     environmentChanged,
@@ -205,7 +210,8 @@ export function ComputeSettings({ onEnvironmentChanged }: { onEnvironmentChanged
                 <>
                   <p className="settings-hint">
                     This server already holds an outline. Connecting will switch this device to it and
-                    leave this device's local outline behind.
+                    leave this device's local outline behind. The server's agents, skills, and tool
+                    settings replace the ones on this device.
                   </p>
                   <Button variant="primary" disabled={busy} onClick={() => void controller.useServerOutline()}>
                     Use the server outline

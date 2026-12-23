@@ -742,7 +742,7 @@ fn mark_seeded_settles_pending_events_and_writes_the_genesis_checkpoint() {
         outline_id: "outline-1".to_string(),
         document_version: 1,
         schema_epoch: 1,
-        local_sequence: 0,
+        local_sequence: 2,
         server_revision: 0,
         state_json: "{\"doc\":1}".to_string(),
         integrity_hash: EventStore::checkpoint_hash("{\"doc\":1}"),
@@ -1324,4 +1324,216 @@ fn a_pre_tracking_database_upgrades_with_or_without_the_asset_cache_table() {
         assert!(runs.contains("'completed_unplaced'"));
         remove_database(&path);
     }
+}
+
+fn checkpoint(id: &str, local_sequence: i64, server_revision: i64) -> CheckpointRecord {
+    let state = format!("{{\"doc\":\"{id}\"}}");
+    CheckpointRecord {
+        id: id.to_string(),
+        outline_id: "outline-1".to_string(),
+        document_version: 1,
+        schema_epoch: 1,
+        local_sequence,
+        server_revision,
+        integrity_hash: EventStore::checkpoint_hash(&state),
+        state_json: state,
+        created_at: "2026-09-12T12:00:00.000Z".to_string(),
+    }
+}
+
+fn selected_checkpoint(store: &EventStore) -> String {
+    store
+        .latest_compatible_checkpoint("outline-1", 1, 1)
+        .expect("select checkpoint")
+        .expect("checkpoint exists")
+        .id
+}
+
+#[test]
+fn mark_seeded_keeps_edits_made_after_the_copied_state() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let copied = store.append(&event("event-1", 0)).expect("append copied");
+    store.append(&event("event-2", 0)).expect("append during copy");
+
+    store
+        .mark_seeded("outline-1", &checkpoint("seed", copied, 0))
+        .expect("mark seeded");
+
+    let pending = store.pending_events("outline-1", 100).expect("pending");
+    assert_eq!(
+        pending.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(),
+        ["event-2"]
+    );
+    let seeded = store
+        .latest_compatible_checkpoint("outline-1", 1, 1)
+        .expect("select checkpoint")
+        .expect("checkpoint exists");
+    assert_eq!(seeded.local_sequence, copied);
+}
+
+#[test]
+fn mark_seeded_forgets_the_previous_servers_revisions() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    store.append(&event("event-1", 0)).expect("append first");
+    let copied = store.append(&event("event-2", 0)).expect("append second");
+    store
+        .acknowledge_batch("outline-1", &[("event-1", 1), ("event-2", 2)])
+        .expect("previous server accepts");
+    store.record_pulled_revision("outline-1", 2).expect("previous position");
+
+    store
+        .mark_seeded("outline-1", &checkpoint("seed", copied, 0))
+        .expect("mark seeded");
+    let position = store.sync_state("outline-1").expect("sync state");
+    assert_eq!((position.last_acked_revision, position.last_pulled_revision), (0, 0));
+
+    // The new server numbers its own events from 1 again.
+    store.append(&event("event-3", 0)).expect("append after copy");
+    store
+        .acknowledge_batch("outline-1", &[("event-3", 1)])
+        .expect("new server accepts");
+    let mut pulled = event("event-4", 1);
+    pulled.server_revision = Some(2);
+    pulled.status = "accepted".to_string();
+    store.append(&pulled).expect("new server event");
+}
+
+#[test]
+fn server_mode_replays_from_a_checkpoint_without_unsent_edits() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let accepted = store.append(&event("accepted", 0)).expect("append accepted");
+    store
+        .acknowledge_batch("outline-1", &[("accepted", 1)])
+        .expect("accept");
+    store
+        .save_checkpoint(&checkpoint("aligned", accepted, 1))
+        .expect("save aligned");
+    for index in 0..(EventStore::CHECKPOINT_RETENTION + 3) {
+        let sequence = store
+            .append(&event(&format!("offline-{index}"), 1))
+            .expect("append offline edit");
+        store
+            .save_checkpoint(&checkpoint(&format!("local-{index}"), sequence, 1))
+            .expect("save local");
+    }
+    let newest = format!("local-{}", EventStore::CHECKPOINT_RETENTION + 2);
+    assert_eq!(selected_checkpoint(&store), newest);
+
+    store.set_storage_mode(StorageMode::Server).expect("server mode");
+    assert_eq!(selected_checkpoint(&store), "aligned");
+}
+
+#[test]
+fn a_checkpoint_containing_a_later_rebased_edit_is_not_replayed() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    store.save_checkpoint(&checkpoint("aligned", 0, 0)).expect("save aligned");
+    let sequence = store.append(&event("original", 0)).expect("append");
+    store
+        .save_checkpoint(&checkpoint("absorbed", sequence, 0))
+        .expect("save absorbed");
+    store
+        .commit_rebase(
+            "outline-1",
+            &[],
+            &[("original".to_string(), event("replacement", 1))],
+            1,
+            &[],
+        )
+        .expect("rebase");
+    assert_eq!(selected_checkpoint(&store), "aligned");
+
+    store
+        .acknowledge_batch("outline-1", &[("replacement", 2)])
+        .expect("accept replacement");
+    store
+        .save_checkpoint(&checkpoint("after-rebase", sequence + 1, 2))
+        .expect("save after rebase");
+    store.set_storage_mode(StorageMode::Server).expect("server mode");
+    assert_eq!(selected_checkpoint(&store), "after-rebase");
+}
+
+#[test]
+fn server_mode_does_not_replay_from_before_an_outline_reset() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let accepted = store.append(&event("accepted", 0)).expect("append accepted");
+    store
+        .acknowledge_batch("outline-1", &[("accepted", 1)])
+        .expect("accept");
+    store
+        .save_checkpoint(&checkpoint("aligned", accepted, 1))
+        .expect("save aligned");
+    let sequence = store.append(&event("offline", 1)).expect("append offline");
+    store
+        .save_checkpoint(&checkpoint("reset", sequence, 0))
+        .expect("save reset");
+    store.set_storage_mode(StorageMode::Server).expect("server mode");
+    assert_eq!(selected_checkpoint(&store), "reset");
+}
+
+#[test]
+fn mark_seeded_moves_older_checkpoints_to_the_new_server_history() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let copied = store.append(&event("event-1", 0)).expect("append");
+    let mut previous = checkpoint("previous", copied, 7);
+    previous.created_at = "2026-09-12T13:00:00.000Z".to_string();
+    store.save_checkpoint(&previous).expect("save previous");
+    store
+        .mark_seeded("outline-1", &checkpoint("seed", copied, 0))
+        .expect("mark seeded");
+    store.set_storage_mode(StorageMode::Server).expect("server mode");
+    let selected = store
+        .latest_compatible_checkpoint("outline-1", 1, 1)
+        .expect("select checkpoint")
+        .expect("checkpoint exists");
+    assert_eq!(selected.server_revision, 0);
+}
+
+#[test]
+fn accepting_an_edit_advances_the_checkpoints_that_contain_it() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let first = store.append(&event("event-1", 0)).expect("append first");
+    let second = store.append(&event("event-2", 0)).expect("append second");
+    store.save_checkpoint(&checkpoint("start", 0, 0)).expect("save start");
+    store.save_checkpoint(&checkpoint("one", first, 0)).expect("save one");
+    store.save_checkpoint(&checkpoint("both", second, 0)).expect("save both");
+    store.set_storage_mode(StorageMode::Server).expect("server mode");
+    let selected = || {
+        let checkpoint = store
+            .latest_compatible_checkpoint("outline-1", 1, 1)
+            .expect("select checkpoint")
+            .expect("checkpoint exists");
+        (checkpoint.id, checkpoint.server_revision)
+    };
+    assert_eq!(selected(), ("start".to_string(), 0));
+    store
+        .acknowledge_batch("outline-1", &[("event-1", 1)])
+        .expect("accept first");
+    assert_eq!(selected(), ("one".to_string(), 1));
+    store
+        .commit_rebase("outline-1", &[], &[], 2, &[("event-2", 2)])
+        .expect("accept second");
+    assert_eq!(selected(), ("both".to_string(), 2));
+}
+
+#[test]
+fn remembers_a_copy_until_it_is_settled_or_events_were_accepted_after_it() {
+    let store = EventStore::open_in_memory().expect("open event store");
+    let copied = store.append(&event("event-1", 0)).expect("append copied");
+    let attempt = checkpoint("attempt", copied, 0);
+    store.set_seed_attempt(Some(&attempt)).expect("remember");
+    store.append(&event("event-2", 0)).expect("append later");
+    assert_eq!(store.seed_attempt("outline-1").expect("read"), Some(attempt.clone()));
+    assert_eq!(store.seed_attempt("outline-2").expect("read"), None);
+
+    store
+        .acknowledge_batch("outline-1", &[("event-2", 1)])
+        .expect("another server accepts");
+    assert_eq!(store.seed_attempt("outline-1").expect("read"), None);
+
+    store.set_seed_attempt(Some(&checkpoint("newer", copied + 1, 0))).expect("remember newer");
+    assert!(store.seed_attempt("outline-1").expect("read").is_some());
+    store
+        .mark_seeded("outline-1", &checkpoint("newer", copied + 1, 0))
+        .expect("settle");
+    assert_eq!(store.seed_attempt("outline-1").expect("read"), None);
 }

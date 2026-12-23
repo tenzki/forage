@@ -1,9 +1,67 @@
-use super::{CheckpointRecord, EventStore, StoreResult};
+use super::{CheckpointRecord, EventStore, StorageMode, StoreResult};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+const SEED_ATTEMPT_KEY: &str = "seed_attempt";
+
 impl EventStore {
+    /// Remembers the state that a copy is about to send, because the server accepts only an
+    /// identical copy again when its answer is lost. `None` forgets it.
+    pub fn set_seed_attempt(&self, attempt: Option<&CheckpointRecord>) -> StoreResult<()> {
+        let connection = self.connection()?;
+        match attempt {
+            Some(attempt) => connection.execute(
+                "INSERT INTO app_configuration(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![
+                    SEED_ATTEMPT_KEY,
+                    serde_json::to_string(attempt).expect("checkpoint serializes")
+                ],
+            )?,
+            None => connection.execute(
+                "DELETE FROM app_configuration WHERE key = ?1",
+                [SEED_ATTEMPT_KEY],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// The remembered copy, while every event after it is still in the outbox. Otherwise
+    /// settling it would leave out events that only another server has accepted.
+    pub fn seed_attempt(&self, outline_id: &str) -> StoreResult<Option<CheckpointRecord>> {
+        let connection = self.connection()?;
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT value FROM app_configuration WHERE key = ?1",
+                [SEED_ATTEMPT_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(attempt) = stored
+            .and_then(|json| serde_json::from_str::<CheckpointRecord>(&json).ok())
+            .filter(|attempt| {
+                attempt.outline_id == outline_id
+                    && Self::checkpoint_hash(&attempt.state_json) == attempt.integrity_hash
+            })
+        else {
+            return Ok(None);
+        };
+        let accepted_later: bool = connection.query_row(
+            "SELECT EXISTS (
+               SELECT 1 FROM outline_events
+               WHERE outline_id = ?1 AND local_sequence > ?2 AND status = 'accepted')",
+            params![outline_id, attempt.local_sequence],
+            |row| row.get(0),
+        )?;
+        Ok((!accepted_later).then_some(attempt))
+    }
+
+    /// Makes `checkpoint` the start of a new server history.
+    ///
+    /// It settles only the events that the checkpoint contains: later edits stay in the
+    /// outbox. The server numbers its events from the checkpoint, so revisions from a
+    /// previous server are forgotten.
     pub fn mark_seeded(
         &self,
         outline_id: &str,
@@ -12,15 +70,28 @@ impl EventStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
-            "UPDATE outline_events
-             SET status = 'accepted', server_revision = NULL
-             WHERE outline_id = ?1 AND status = 'pending' AND superseded_by IS NULL",
+            "UPDATE outline_events SET status = 'accepted'
+             WHERE outline_id = ?1 AND status = 'pending' AND superseded_by IS NULL
+               AND local_sequence <= ?2",
+            params![outline_id, checkpoint.local_sequence],
+        )?;
+        transaction.execute(
+            "UPDATE outline_events SET server_revision = NULL
+             WHERE outline_id = ?1 AND server_revision IS NOT NULL",
             params![outline_id],
         )?;
-        let local_sequence: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(local_sequence), 0) FROM outline_events WHERE outline_id = ?1",
-            params![outline_id],
-            |row| row.get(0),
+        transaction.execute(
+            "UPDATE outline_checkpoints SET server_revision = ?2 WHERE outline_id = ?1",
+            params![outline_id, checkpoint.server_revision],
+        )?;
+        transaction.execute(
+            "INSERT INTO outline_sync_state(outline_id, last_acked_revision, last_pulled_revision)
+             VALUES (?1, ?2, ?2)
+             ON CONFLICT(outline_id) DO UPDATE SET
+               last_acked_revision = excluded.last_acked_revision,
+               last_pulled_revision = excluded.last_pulled_revision,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+            params![outline_id, checkpoint.server_revision],
         )?;
         transaction.execute(
             "INSERT OR REPLACE INTO outline_checkpoints
@@ -32,16 +103,37 @@ impl EventStore {
                 checkpoint.outline_id,
                 checkpoint.document_version,
                 checkpoint.schema_epoch,
-                local_sequence,
+                checkpoint.local_sequence,
                 checkpoint.server_revision,
                 checkpoint.state_json,
                 checkpoint.integrity_hash,
                 checkpoint.created_at,
             ],
         )?;
+        transaction.execute(
+            "DELETE FROM app_configuration WHERE key = ?1",
+            [SEED_ATTEMPT_KEY],
+        )?;
         transaction.commit()?;
         Ok(())
     }
+
+    /// Matches a checkpoint that contains an edit which was rebased after the checkpoint was
+    /// saved. The replacement would apply the edit a second time.
+    const CONTAINS_REBASED_EDIT: &'static str = "EXISTS (
+        SELECT 1 FROM outline_events original
+        JOIN outline_events replacement ON replacement.id = original.superseded_by
+        WHERE original.outline_id = outline_checkpoints.outline_id
+          AND original.local_sequence <= outline_checkpoints.local_sequence
+          AND replacement.local_sequence > outline_checkpoints.local_sequence)";
+
+    /// Matches a checkpoint that contains an edit the server has not accepted. Local mode
+    /// saves these, but the outbox cannot be rebased from one.
+    const CONTAINS_UNSENT_EDIT: &'static str = "EXISTS (
+        SELECT 1 FROM outline_events unsent
+        WHERE unsent.outline_id = outline_checkpoints.outline_id
+          AND unsent.status = 'pending' AND unsent.superseded_by IS NULL
+          AND unsent.local_sequence <= outline_checkpoints.local_sequence)";
 
     pub const CHECKPOINT_RETENTION: i64 = 8;
 
@@ -64,15 +156,27 @@ impl EventStore {
                 checkpoint.created_at
             ],
         )?;
+        // The newest checkpoint without unsent edits is kept however old it gets: it is the
+        // only one that server mode can synchronize from.
+        let (rebased, unsent) = (Self::CONTAINS_REBASED_EDIT, Self::CONTAINS_UNSENT_EDIT);
         connection.execute(
-            "DELETE FROM outline_checkpoints
-             WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3
-               AND id NOT IN (
-                 SELECT id FROM outline_checkpoints
+            &format!(
+                "DELETE FROM outline_checkpoints
                  WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3
-                 ORDER BY local_sequence DESC, julianday(created_at) DESC, created_at DESC
-                 LIMIT ?4
-               )",
+                   AND id NOT IN (
+                     SELECT id FROM outline_checkpoints
+                     WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3
+                     ORDER BY local_sequence DESC, julianday(created_at) DESC, created_at DESC
+                     LIMIT ?4
+                   )
+                   AND id NOT IN (
+                     SELECT id FROM outline_checkpoints
+                     WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3
+                       AND NOT {rebased} AND NOT {unsent}
+                     ORDER BY local_sequence DESC, julianday(created_at) DESC, created_at DESC
+                     LIMIT 1
+                   )"
+            ),
             params![
                 checkpoint.outline_id,
                 checkpoint.document_version,
@@ -99,17 +203,36 @@ impl EventStore {
         document_version: i64,
         schema_epoch: i64,
     ) -> StoreResult<Option<CheckpointRecord>> {
+        let server_mode = self.storage_mode()? == StorageMode::Server;
         let connection = self.connection()?;
-        let Some(selected) = Self::first_verified_checkpoint(
-            &connection,
-            outline_id,
-            document_version,
-            schema_epoch,
-            None,
-        )?
-        else {
+        let select = |condition: &str| {
+            Self::first_verified_checkpoint(
+                &connection,
+                outline_id,
+                document_version,
+                schema_epoch,
+                condition,
+            )
+        };
+        let rebased = Self::CONTAINS_REBASED_EDIT;
+        let newest = match select(&format!("AND NOT {rebased}"))? {
+            Some(checkpoint) => Some(checkpoint),
+            None => select("")?,
+        };
+        let Some(mut selected) = newest else {
             return Ok(None);
         };
+        if server_mode {
+            // An older checkpoint with a higher revision precedes an outline that was started
+            // again, so its events do not lead to the current document.
+            let unsent = Self::CONTAINS_UNSENT_EDIT;
+            if let Some(checkpoint) = select(&format!(
+                "AND NOT {rebased} AND NOT {unsent} AND server_revision <= {}",
+                selected.server_revision
+            ))? {
+                selected = checkpoint;
+            }
+        }
         if selected.local_sequence == 0 {
             return Ok(Some(selected));
         }
@@ -123,7 +246,7 @@ impl EventStore {
             outline_id,
             document_version,
             schema_epoch,
-            Some(0),
+            "AND local_sequence = 0",
         )?
         else {
             return Ok(Some(selected));
@@ -140,19 +263,14 @@ impl EventStore {
         outline_id: &str,
         document_version: i64,
         schema_epoch: i64,
-        local_sequence: Option<i64>,
+        condition: &str,
     ) -> StoreResult<Option<CheckpointRecord>> {
         let mut statement = connection.prepare(&format!(
             "SELECT id, outline_id, document_version, schema_epoch, local_sequence,
                     server_revision, state_json, integrity_hash, created_at
              FROM outline_checkpoints
-             WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3{}
-             ORDER BY local_sequence DESC, julianday(created_at) DESC, created_at DESC",
-            if local_sequence.is_some() {
-                " AND local_sequence = ?4"
-            } else {
-                ""
-            },
+             WHERE outline_id = ?1 AND document_version = ?2 AND schema_epoch = ?3 {condition}
+             ORDER BY local_sequence DESC, julianday(created_at) DESC, created_at DESC"
         ))?;
         let read = |row: &rusqlite::Row<'_>| {
             Ok(CheckpointRecord {
@@ -167,15 +285,8 @@ impl EventStore {
                 created_at: row.get(8)?,
             })
         };
-        let mut rows = match local_sequence {
-            Some(sequence) => statement.query_map(
-                params![outline_id, document_version, schema_epoch, sequence],
-                read,
-            )?,
-            None => {
-                statement.query_map(params![outline_id, document_version, schema_epoch], read)?
-            }
-        };
+        let mut rows =
+            statement.query_map(params![outline_id, document_version, schema_epoch], read)?;
         while let Some(checkpoint) = rows.next().transpose()? {
             if Self::checkpoint_hash(&checkpoint.state_json) == checkpoint.integrity_hash {
                 return Ok(Some(checkpoint));

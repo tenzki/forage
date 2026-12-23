@@ -719,3 +719,106 @@ fn installing_a_connection_writes_nothing_when_one_statement_fails() {
     assert_eq!(store.load_credential("device_one").unwrap(), "first-token");
     assert_eq!(store.storage_mode().unwrap(), StorageMode::Server);
 }
+
+fn occupied_stub(bound: impl Fn() -> Reply + Send + 'static) -> Stub {
+    Stub::start(move |request| match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/v1/status") => reply(200, compatible_status()),
+        ("POST", "/api/v1/outlines") => reply(
+            409,
+            json!({ "error": { "code": "outline_already_seeded", "message": "This server already holds an outline." } }),
+        ),
+        ("GET", "/api/v1/outlines") => bound(),
+        _ => reply(404, json!({ "error": { "code": "not_found" } })),
+    })
+}
+
+#[tokio::test]
+async fn enrollment_joins_the_outline_that_the_server_already_holds() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let stub = occupied_stub(|| reply(200, json!({ "outlineId": "outline_first-device", "state": "ready" })));
+    ServerClient::enroll(&http(), &store, &stub.origin, "device-token")
+        .await
+        .expect("join");
+    let configuration = store.server_configuration().unwrap().expect("configuration");
+    assert_eq!(configuration.outline_id, "outline_first-device");
+    assert_ne!(
+        store.get_or_create_identity("outline_id", "outline").unwrap(),
+        "outline_first-device"
+    );
+    assert_eq!(store.storage_mode().unwrap(), StorageMode::Local);
+}
+
+#[tokio::test]
+async fn enrollment_reports_the_refusal_when_there_is_no_outline_to_join() {
+    for (status, body, expected) in [
+        (404, json!({ "error": { "code": "not_found" } }), "outline_already_seeded"),
+        (200, json!({ "outlineId": "outline-1", "state": "seeding" }), "outline_already_seeded"),
+        (200, json!({ "outlineId": "../assets", "state": "ready" }), "invalid outline identifier"),
+    ] {
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        let stub = occupied_stub(move || reply(status, body.clone()));
+        let error = ServerClient::enroll(&http(), &store, &stub.origin, "device-token")
+            .await
+            .expect_err("nothing to join");
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(store.server_configuration().unwrap().is_none());
+        assert!(scratch.credential_references().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_checkpoint_can_bring_the_assets_it_references() {
+    use base64::Engine;
+    let scratch = Scratch::new();
+    let assets = scratch.assets("local");
+    let bytes = png(9);
+    let asset_id = scratch.assets("remote").ingest(&bytes, Some("image/png")).unwrap().asset_id;
+    let checkpoint = json!({ "checkpoint": { "state": { "doc": { "attrs": { "assetId": asset_id } } } } });
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let answer = checkpoint.clone();
+    let stub = Stub::start(move |request| {
+        if request.path.starts_with("/api/v1/assets/") {
+            reply(200, json!({ "bytesBase64": encoded, "mediaType": "image/png" }))
+        } else {
+            reply(200, answer.clone())
+        }
+    });
+    let received = stub.client().checkpoint_with_assets(&assets).await.expect("checkpoint");
+    assert_eq!(received, checkpoint);
+    assert_eq!(assets.read_verified(&asset_id).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn verifying_a_connection_uses_the_device_token() {
+    let answering = |status: u16, body: Value| {
+        Stub::start(move |request| {
+            if request.path == "/api/v1/status" {
+                reply(200, compatible_status())
+            } else {
+                reply(status, body.clone())
+            }
+        })
+    };
+    let accepting = answering(
+        200,
+        json!({ "events": [], "currentRevision": 0, "nextAfterRevision": null }),
+    );
+    accepting.client().verify_connection().await.expect("accepted token");
+    let requests = accepting.requests();
+    assert_eq!(
+        accepting.paths(),
+        [
+            "GET /api/v1/status",
+            "GET /api/v1/outlines/outline-1/events?afterRevision=0&limit=1",
+        ]
+    );
+    assert_eq!(requests[1].authorization.as_deref(), Some("Bearer device-token"));
+
+    let revoked = answering(401, json!({ "error": { "code": "authentication_required" } }));
+    // The public status alone still succeeds, so it proves nothing about the token.
+    revoked.client().test_connection().await.expect("public status");
+    let error = revoked.client().verify_connection().await.expect_err("revoked token");
+    assert!(matches!(error, ServerError::AuthenticationRequired));
+}

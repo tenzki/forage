@@ -38,8 +38,10 @@ function unconnectedInvoke(options: { seedFails?: string } = {}) {
       return { outlineId: 'outline-1', revision: 0, integrityHash: 'b'.repeat(64) }
     }
     if (command === 'event_store_mark_seeded') return undefined
+    if (command === 'event_store_seed_attempt') return null
+    if (command === 'event_store_set_seed_attempt') return undefined
     if (command === 'event_store_set_storage_mode') return undefined
-    if (command === 'server_test_connection') return undefined
+    if (command === 'server_verify_connection') return undefined
     if (command === 'server_agent_enroll_api_key') return credential
     if (command === 'server_agent_publish_configuration') {
       const request = (arguments_ as { request: { configuration: unknown } }).request
@@ -138,7 +140,7 @@ describe('compute settings', () => {
     expect(screen.getByTestId('compute-wizard-progress').textContent).toContain('Step 3 of 4')
 
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('server_test_connection'))
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('server_verify_connection'))
     await user.click(await screen.findByRole('button', { name: 'Next' }))
 
     expect(screen.getByTestId('compute-wizard-progress').textContent).toContain('Step 4 of 4')
@@ -171,6 +173,7 @@ describe('compute settings', () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'event_store_storage_mode') return 'server'
       if (command === 'server_connection_info') return connection
+      if (command === 'event_store_identity') return { outlineId: 'outline-1' }
       if (command === 'server_agent_configuration') {
         return {
           configuration: {
@@ -208,6 +211,7 @@ describe('compute settings', () => {
     vi.mocked(invoke).mockImplementation(async (command, arguments_) => {
       if (command === 'event_store_storage_mode') return 'server'
       if (command === 'server_connection_info') return connection
+      if (command === 'event_store_identity') return { outlineId: 'outline-1' }
       if (command === 'server_provisioning_state') return null
       if (command === 'server_agent_configuration') return { configuration: server, publishedAt: '2026-09-02T10:00:00.000Z' }
       if (command === 'server_agent_configuration_mirror') return mirror
@@ -266,6 +270,7 @@ describe('compute settings', () => {
     vi.mocked(invoke).mockImplementation(async (command, arguments_) => {
       if (command === 'event_store_storage_mode') return 'server'
       if (command === 'server_connection_info') return connection
+      if (command === 'event_store_identity') return { outlineId: 'outline-1' }
       if (command === 'server_agent_configuration') {
         throw { code: 'server_rejected', message: 'conflict: No server agent configuration has been published.', serverCode: 'configuration_not_published' }
       }

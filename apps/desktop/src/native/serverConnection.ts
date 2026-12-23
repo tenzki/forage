@@ -26,8 +26,9 @@ export function enrollServer(origin: string, deviceToken: string): Promise<void>
   return invoke('server_enroll', { origin, deviceToken })
 }
 
-export function testServerConnection(): Promise<unknown> {
-  return invoke('server_test_connection')
+/** Checks that the server answers and accepts this device's token. */
+export function verifyServerConnection(): Promise<void> {
+  return invoke('server_verify_connection')
 }
 
 export function disconnectServer(): Promise<void> {

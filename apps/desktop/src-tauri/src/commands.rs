@@ -494,6 +494,34 @@ pub async fn event_store_record_pulled(
 }
 
 #[tauri::command]
+pub async fn event_store_seed_attempt(
+    app: tauri::AppHandle,
+    outline_id: String,
+) -> Result<Option<CheckpointRecord>, CommandError> {
+    blocking(&app, move |state| {
+        state
+            .event_store
+            .seed_attempt(&outline_id)
+            .map_err(command_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn event_store_set_seed_attempt(
+    app: tauri::AppHandle,
+    attempt: Option<CheckpointRecord>,
+) -> Result<(), CommandError> {
+    blocking(&app, move |state| {
+        state
+            .event_store
+            .set_seed_attempt(attempt.as_ref())
+            .map_err(command_error)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn event_store_mark_seeded(
     app: tauri::AppHandle,
     outline_id: String,

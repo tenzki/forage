@@ -539,6 +539,23 @@ describe('Forage server', () => {
     expect(checkpoint.statusCode).toBe(200)
   })
 
+  it('tells a second device which outline its token opens', async () => {
+    const { app, deviceToken, apiToken } = await testServer()
+    const headers = { authorization: `Bearer ${deviceToken}` }
+    const claimed = await app.inject({
+      method: 'POST', url: '/api/v1/outlines', headers, payload: { outlineId: 'outline_second_device', name: 'Notes' },
+    })
+    expect(claimed.json().error.code).toBe('outline_already_seeded')
+
+    const bound = await app.inject({ method: 'GET', url: '/api/v1/outlines', headers })
+    expect(bound.statusCode).toBe(200)
+    expect(bound.json()).toEqual({ outlineId: 'outline_test', state: 'ready' })
+
+    const capture = await app.inject({ method: 'GET', url: '/api/v1/outlines', headers: { authorization: `Bearer ${apiToken}` } })
+    expect(capture.statusCode).toBe(403)
+    expect((await app.inject({ method: 'GET', url: '/api/v1/outlines' })).statusCode).toBe(401)
+  })
+
   it('keeps an Inbox capture, queues its classification, and admits nothing when the dispatcher keeps failing', async () => {
     const failures: unknown[] = []
     const repository = new InMemoryServerRepository({

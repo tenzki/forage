@@ -38,6 +38,7 @@ export interface ServerProvisioningDependencies {
     info(): Promise<ServerConnectionInfo | null>
     enroll(origin: string, deviceToken: string): Promise<void>
     setStorageMode(mode: StorageMode): Promise<void>
+    /** Rejects unless the server answers and accepts this device's token. */
     test(): Promise<unknown>
     disconnect(): Promise<void>
   }
@@ -52,6 +53,10 @@ export interface ServerProvisioningDependencies {
   acceptPublishedConfiguration(configuration: PortableAgentConfiguration): void
   /** Makes this device's outline the server's content. */
   adoptOutline(onProgress: (progress: AdoptionProgress) => void): Promise<{ assetCount: number }>
+  /** The identity of this device's own outline. A joined server outline has another one. */
+  localOutlineId(): Promise<string>
+  /** Stores the connected server's outline on this device unless it is already there. */
+  loadServerOutline(outlineId: string): Promise<void>
   /** Server runs this device remembers, to say how many continue after disconnecting. */
   rememberedRuns(): ReadonlyArray<{ status: string }>
   openUrl(url: string): Promise<void>
@@ -178,6 +183,8 @@ export class ServerProvisioningController {
       this.set({ mode: persistedMode, connectionState: 'loaded' })
       if (!value) return
       this.set({ connection: value, mode: 'server' })
+      const alreadySeeded = value.outlineId !== await this.dependencies.localOutlineId()
+      this.set({ alreadySeeded })
       try {
         const saved = await provisioning.load()
         if (saved?.instanceId === value.instanceId && saved.outlineId === value.outlineId) {
@@ -257,7 +264,8 @@ export class ServerProvisioningController {
       await connection.enroll(this.state.origin.trim(), this.state.deviceToken.trim())
       const enrolled = await connection.info()
       if (!enrolled) throw new Error('Server connection unavailable')
-      this.set({ connection: enrolled })
+      const alreadySeeded = enrolled.outlineId !== await this.dependencies.localOutlineId()
+      this.set({ connection: enrolled, alreadySeeded })
       let progress = await provisioning.start(enrolled.instanceId, enrolled.outlineId)
       progress = await provisioning.complete(progress, 'connection')
       this.set({ provisioning: progress, deviceToken: '', step: 'copy' })
@@ -294,6 +302,10 @@ export class ServerProvisioningController {
   useServerOutline(): Promise<void> {
     const { transport, mirror } = this.dependencies
     return this.act(async () => {
+      const server = this.state.connection
+      if (!server) throw new Error('Server connection unavailable')
+      this.set({ status: 'Loading the server outline…' })
+      await this.dependencies.loadServerOutline(server.outlineId)
       let published
       try {
         published = await transport.configuration()
@@ -322,15 +334,29 @@ export class ServerProvisioningController {
   /** The wizard's verification step: only a passing test lets the wizard continue. */
   verifyServer(): Promise<void> {
     return this.act(async () => {
-      await this.dependencies.connection.test()
+      await this.checkConnection()
       this.set({ verified: true, status: 'Server connection verified.' })
     }, () => this.set({ verified: false }))
+  }
+
+  private async checkConnection(): Promise<void> {
+    try {
+      await this.dependencies.connection.test()
+    } catch (error) {
+      if (hasErrorCode(error, 'authentication_required')) {
+        throw new Error('The server did not accept this device token. Disconnect, then connect with a new token.')
+      }
+      if (hasErrorCode(error, 'authorization_denied')) {
+        throw new Error('This device token cannot open the outline. Disconnect, then connect with a token created with --kind device.')
+      }
+      throw error
+    }
   }
 
   /** Tests an already provisioned connection. */
   testConnection(): Promise<void> {
     return this.act(async () => {
-      await this.dependencies.connection.test()
+      await this.checkConnection()
       this.set({ status: 'Server connection verified.' })
     })
   }
@@ -443,6 +469,7 @@ export class ServerProvisioningController {
         computeCredentialRef: null,
         computeRevision: 0,
         outlineCopied: false,
+        alreadySeeded: false,
         verified: false,
         step: 'connect',
         mode: 'local',

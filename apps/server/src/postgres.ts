@@ -13,6 +13,7 @@ import {
   type ServerRepository,
   type TokenScope,
   type BoundPrincipal,
+  DEVICE_TOKEN_SCOPES,
 } from './repository.js'
 import { RepositoryError, hiddenResourceError } from './errors.js'
 import { PostgresAgentStore } from './postgresAgentStore.js'
@@ -72,7 +73,7 @@ export class PostgresServerRepository implements ServerRepository {
       const apiToken = await this.issueToken(client, ownerId, null, 'api', 'External note capture', ['notes:create'])
       const deviceToken = await this.issueToken(
         client, ownerId, null, 'device', 'Initial desktop',
-        ['sync', 'agents:read', 'agents:execute', 'agents:manage'],
+        DEVICE_TOKEN_SCOPES,
       )
       return { ownerId, apiToken, deviceToken }
     })

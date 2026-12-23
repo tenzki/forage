@@ -15,6 +15,12 @@ export const outlineRoutes: FastifyPluginAsync<{ outline: OutlineSyncStore }> = 
     return reply.code(201).send(claimOutlineResponseSchema.parse(result))
   })
 
+  // A device joining a server that already holds an outline learns which one its token opens.
+  app.get('/api/v1/outlines', { config: access('bound', 'sync') }, async (request) => {
+    const { outlineId } = boundPrincipal(request)
+    return claimOutlineResponseSchema.parse({ outlineId, state: await outline.outlineState(outlineId) })
+  })
+
   // Seeding is the one outline route that must work before the outline is ready.
   app.put('/api/v1/outlines/:outlineId/seed', { config: access('seeding', 'sync') }, async (request, reply) => {
     const input = seedOutlineRequestSchema.parse(request.body)

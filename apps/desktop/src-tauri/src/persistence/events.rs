@@ -37,13 +37,7 @@ impl EventStore {
         }
         let mut highest_acked = 0;
         for (event_id, revision) in acknowledgements {
-            transaction.execute(
-                "UPDATE outline_events
-                 SET status = 'accepted', server_revision = ?3
-                 WHERE id = ?1 AND outline_id = ?2
-                   AND (server_revision IS NULL OR server_revision = ?3)",
-                params![event_id, outline_id, revision],
-            )?;
+            accept_event(&transaction, outline_id, event_id, *revision)?;
             highest_acked = highest_acked.max(*revision);
         }
         transaction.execute(
@@ -161,13 +155,7 @@ impl EventStore {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut highest = 0;
         for (event_id, revision) in acknowledgements {
-            transaction.execute(
-                "UPDATE outline_events
-                 SET status = 'accepted', server_revision = ?3
-                 WHERE id = ?1 AND outline_id = ?2
-                   AND (server_revision IS NULL OR server_revision = ?3)",
-                params![event_id, outline_id, revision],
-            )?;
+            accept_event(&transaction, outline_id, event_id, *revision)?;
             highest = highest.max(*revision);
         }
         transaction.execute(
@@ -226,6 +214,32 @@ impl EventStore {
 fn append_event(transaction: &Transaction<'_>, event: &EventRecord) -> StoreResult<()> {
     insert_event(transaction, event)?;
     agent_runs::mark_result_placed_by_event(transaction, event)
+}
+
+/// Records the revision the server gave an event, also on local checkpoints that contain it.
+/// A checkpoint left at an older revision would have the event pulled and applied again.
+fn accept_event(
+    transaction: &Transaction<'_>,
+    outline_id: &str,
+    event_id: &str,
+    revision: i64,
+) -> StoreResult<()> {
+    transaction.execute(
+        "UPDATE outline_events
+         SET status = 'accepted', server_revision = ?3
+         WHERE id = ?1 AND outline_id = ?2
+           AND (server_revision IS NULL OR server_revision = ?3)",
+        params![event_id, outline_id, revision],
+    )?;
+    transaction.execute(
+        "UPDATE outline_checkpoints SET server_revision = ?3
+         WHERE outline_id = ?2 AND server_revision < ?3
+           AND local_sequence >= (
+             SELECT local_sequence FROM outline_events
+             WHERE id = ?1 AND outline_id = ?2 AND server_revision = ?3)",
+        params![event_id, outline_id, revision],
+    )?;
+    Ok(())
 }
 
 /// Idempotent insert: repeating an identical event is accepted, reusing its

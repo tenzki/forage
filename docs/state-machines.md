@@ -181,3 +181,48 @@ Invariants:
 - Each local edit takes effect once. Broken by S3 before the fix.
 - Appends and syncs run one at a time. Held by `appendQueue`. Edits waiting in it are rebased when a projection replaces their document.
 - A streamed batch applies only when it follows the local revision and the outbox is empty. Held.
+
+## Server provisioning
+
+"Reproduced" means the real session, sync engine, adoption code and in-memory server repository ran against a SQLite outbox that repeats the native store's rules. The fixed native rules also have tests in `event_store_tests.rs`. The HTTP layer and desktop app were not run.
+
+| # | Impact | Finding | Status |
+|---|---|---|---|
+| P1 | High | An edit made while the outline was copied to the server was lost | Fixed |
+| P2 | High | Reconnecting to the same server stopped synchronization permanently, even without edits | Fixed, with the limits below |
+| P3 | High | A second device could not connect | Fixed |
+| P4 | Medium | After moving to a new server, agent runs were refused until it passed the old revision | Fixed |
+| P5 | Medium | If the response to the copy was lost and the outline then changed, the device could not synchronize | Fixed |
+| P6 | Low | "Server connection verified" did not check the device token | Fixed |
+| P7 | High | After moving to a new server, its revisions collided with those stored from the old one | Fixed |
+| P8 | Medium | The checkpoint saved by the copy failed native verification and was ignored | Fixed |
+
+Invariants:
+
+- `mark_seeded` settles exactly the events that the copied state contains. Later edits stay in the outbox. Broken by P1 before the fix.
+- Stored revisions belong to one server history. `mark_seeded` clears event revisions, and resets checkpoints and the stored position. Broken by P4 and P7 before the fix.
+- A checkpoint's revision covers every accepted event it contains. Accepting an event advances the checkpoints that contain it. Broken by P2 before the fix.
+- Server mode replays from the newest checkpoint without unsent edits. Local mode keeps that checkpoint however old it gets. Broken by P2 before the fix.
+- A checkpoint that contains an edit rebased later is never replayed while another exists.
+- A stored checkpoint's hash covers its stored text, not the server's canonical form. Broken by P8 before the fix.
+
+Limits of the P2 fix:
+
+- A device that went offline with an earlier build may have no checkpoint without unsent edits. If the server also changed, synchronization stops with a conflict, and the edits stay on the device.
+- A device that disconnected and reopened with an earlier build, without unsent edits, may still hold a checkpoint with an old revision, and then still fails to synchronize.
+
+### Copying and joining
+
+| From | Trigger | To |
+|---|---|---|
+| local | claim accepted | enrolled with this device's outline |
+| local | claim refused, and the token's outline is seeded | enrolled with the server's outline |
+| local | claim refused otherwise | local |
+| enrolled, own outline | copy starts | copy stored as the seed attempt, then sent |
+| seed attempt stored | no answer | unchanged; the next copy sends the same content |
+| seed attempt stored | server refuses it | forgotten; current content is sent unless the server holds other content |
+| seed attempt stored | server accepts it | settled up to the attempt; later edits stay in the outbox |
+| enrolled, server's outline | outline and images stored on this device | server mode after restart |
+
+- A seed attempt is used only while every later event is still in the outbox.
+- A device switches to server mode only after it holds the server's outline. Opening server mode without one fails and stores nothing.

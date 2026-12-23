@@ -271,23 +271,65 @@ impl ServerClient {
         // This device's own outline identity becomes the server's outline. A blank server has
         // no checkpoint to probe, so claiming is what proves the token is accepted.
         let outline_id = store.get_or_create_identity("outline_id", "outline")?;
-        let configuration = ServerConfiguration {
+        let mut configuration = ServerConfiguration {
             origin: pinned.origin().as_str().trim_end_matches('/').to_string(),
             instance_id: instance_id.to_string(),
             credential_reference: format!("device_{}", uuid::Uuid::new_v4()),
             outline_id: outline_id.clone(),
         };
         let client = Self::new(http.clone(), pinned, device_token, outline_id);
-        client
+        let claimed = client
             .request_json(
                 Method::POST,
                 "/api/v1/outlines",
                 Some(json!({ "outlineId": client.outline_id, "name": "Notes" })),
                 MAX_STATUS_BYTES,
             )
-            .await?;
+            .await;
+        if let Err(refused) = claimed {
+            // The server holds an outline from another device. Connect to that one instead.
+            let ServerError::Remote { code, .. } = &refused else {
+                return Err(refused);
+            };
+            if code != "outline_already_seeded" {
+                return Err(refused);
+            }
+            match client.ready_outline().await? {
+                Some(outline_id) => configuration.outline_id = outline_id,
+                None => return Err(refused),
+            }
+        }
         store.install_server_connection(&configuration, device_token, None)?;
         Ok(status)
+    }
+
+    /// The seeded outline that this token opens. `None` when there is none, or when the
+    /// server is too old to say.
+    async fn ready_outline(&self) -> ServerResult<Option<String>> {
+        let bound = match self
+            .request_json(Method::GET, "/api/v1/outlines", None, MAX_STATUS_BYTES)
+            .await
+        {
+            Ok(bound) => bound,
+            Err(ServerError::Remote { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if bound.get("state").and_then(Value::as_str) != Some("ready") {
+            return Ok(None);
+        }
+        let outline_id = bound.get("outlineId").and_then(Value::as_str).unwrap_or("");
+        // The identifier becomes part of every later request path.
+        let safe = !outline_id.is_empty()
+            && outline_id.len() <= 128
+            && outline_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        if !safe {
+            return Err(ServerError::MalformedResponse(
+                "server returned an invalid outline identifier",
+            ));
+        }
+        Ok(Some(outline_id.to_string()))
     }
 
     pub async fn request_json(
@@ -346,6 +388,19 @@ impl ServerClient {
         .await
     }
 
+    /// Checks the pinned instance, then that the server lets this device's token read its outline.
+    pub async fn verify_connection(&self) -> ServerResult<()> {
+        self.test_connection().await?;
+        self.outline_request(
+            Method::GET,
+            "events?afterRevision=0&limit=1",
+            None,
+            MAX_EVENT_RESPONSE_BYTES,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Unauthenticated status, checked against the pinned instance.
     pub async fn test_connection(&self) -> ServerResult<Value> {
         let status = send_json(
@@ -366,6 +421,22 @@ impl ServerClient {
     pub async fn checkpoint(&self) -> ServerResult<Value> {
         self.outline_request(Method::GET, "checkpoint", None, MAX_CHECKPOINT_BYTES)
             .await
+    }
+
+    /// The checkpoint, with every asset it references available locally.
+    pub async fn checkpoint_with_assets(&self, assets: &AssetStore) -> ServerResult<Value> {
+        let response = self.checkpoint().await?;
+        self.download_missing_assets(assets, &response).await?;
+        Ok(response)
+    }
+
+    async fn download_missing_assets(&self, assets: &AssetStore, value: &Value) -> ServerResult<()> {
+        for asset_id in referenced_asset_ids(value) {
+            if assets.read_verified(&asset_id).is_err() {
+                self.download_asset(assets, &asset_id).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Uploads every asset the document references, then seeds the outline.
@@ -406,11 +477,8 @@ impl ServerClient {
                 MAX_EVENT_RESPONSE_BYTES,
             )
             .await?;
-        for asset_id in referenced_asset_ids(response.get("events").unwrap_or(&Value::Null)) {
-            if assets.read_verified(&asset_id).is_err() {
-                self.download_asset(assets, &asset_id).await?;
-            }
-        }
+        self.download_missing_assets(assets, response.get("events").unwrap_or(&Value::Null))
+            .await?;
         Ok(response)
     }
 

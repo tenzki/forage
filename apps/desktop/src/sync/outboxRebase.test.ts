@@ -243,6 +243,34 @@ describe('rebasing a durable outbox', () => {
     expect(await outbox.replay()).toEqual(server.state)
   })
 
+  it('refuses to rebase edits that the only local checkpoint already contains', async () => {
+    const { server, outbox, sync } = await offlineEdits(2)
+    const { loadReplayInput } = outbox.repository
+    const state = await outbox.replay()
+    outbox.repository.loadReplayInput = async (outlineId) => {
+      const input = (await loadReplayInput(outlineId))!
+      return { ...input, checkpoint: { ...input.checkpoint, localSequence: 2 }, state, events: [] }
+    }
+    await server.remoteEdit('b', '!')
+
+    expect(await sync()).toMatchObject({ kind: 'conflict', message: expect.stringMatching(/still saved on this device/) })
+    expect(outbox.rows).toHaveLength(2)
+    expect(outbox.pendingCount()).toBe(2)
+  })
+
+  it('does not rebase onto a server that is behind this device', async () => {
+    const { server, outbox, sync } = await offlineEdits(2)
+    const { loadReplayInput } = outbox.repository
+    outbox.repository.loadReplayInput = async (outlineId) => {
+      const input = (await loadReplayInput(outlineId))!
+      return { ...input, checkpoint: { ...input.checkpoint, serverRevision: 3 } }
+    }
+
+    expect(await sync()).toMatchObject({ kind: 'server-unavailable', message: expect.stringMatching(/older than/) })
+    expect(server.pushes).toBe(1)
+    expect(outbox.rows).toHaveLength(2)
+  })
+
   it('recognizes its own accepted events when more edits follow a lost response', async () => {
     const { server, outbox, sync, typed } = await offlineEdits(1)
     server.afterPush = (push) => { if (push === 1) throw new Error('response lost') }

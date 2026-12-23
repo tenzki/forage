@@ -175,6 +175,35 @@ describe('OutlineSession opening', () => {
     })])
   })
 
+  it('does not replace a server outline that could not be loaded with an empty one', async () => {
+    const repo = repository({
+      storageMode: async () => 'server',
+      serverConnection: async () => ({ origin: 'https://forage.example', instanceId: 'server-1', outlineId: 'outline-2' }),
+    })
+    const session = new OutlineSession(repo.value, undefined, {
+      createSyncEngine: () => ({ state: { kind: 'offline' }, historyInvalidated: false, sync: async () => undefined }) as never,
+    })
+
+    await expect(session.open()).rejects.toThrow(/could not be loaded from the server/)
+    expect(repo.checkpoints).toHaveLength(0)
+  })
+
+  it('seals a local checkpoint at the newest revision it contains', async () => {
+    const first = repository()
+    const { state } = await new OutlineSession(first.value).open()
+    const repo = repository({
+      loadReplayInput: async () => ({
+        checkpoint: { ...first.checkpoints[0], localSequence: 1, serverRevision: 3 },
+        state, latestLocalSequence: 3,
+        events: [{ ...event('accepted'), revision: 7 }, event('offline')],
+      }),
+    })
+
+    await new OutlineSession(repo.value).open()
+
+    expect(repo.checkpoints).toEqual([expect.objectContaining({ localSequence: 3, serverRevision: 7 })])
+  })
+
   it('repairs a legacy projection before returning it and seals the repaired checkpoint', async () => {
     const legacyState: OutlineState = {
       schemaEpoch: 1,

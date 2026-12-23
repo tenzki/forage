@@ -99,13 +99,13 @@ podman compose \
 
 Before upgrading the checkout, back up PostgreSQL and `FORAGE_ASSET_DIR`, stop the API process, install the new locked dependencies, apply migrations, and restart it. Preserve `FORAGE_INSTANCE_ID` and every encryption key version still needed to decrypt enrolled provider credentials.
 
-Use Settings → Connection to supply the server origin and device token. There is no outline ID to enter: the desktop supplies its own. HTTPS is required except for an HTTP loopback origin. The native client records the server instance identity, stores the token in the SQLite credential store (ADR-0014), rejects redirects, and will not send it to another origin.
+Use Settings → Connection to supply the server origin and device token. There is no outline ID to enter: the desktop supplies its own, or joins the one the server already holds. HTTPS is required except for an HTTP loopback origin. The native client records the server instance identity, stores the token in the SQLite credential store (ADR-0014), rejects redirects, and will not send it to another origin.
 
 The wizard's **Copy** step performs the seed. It replays this device's local events to a document state, uploads every referenced image, sends the result as the server's revision-0 checkpoint, and publishes portable agent configuration: agents, skills, custom tools, and enabled tools. Model and credential choices are not portable configuration; each environment keeps its own compute profile. Provisioning steps and the last confirmed configuration mirror are persisted locally, so an interrupted setup resumes instead of relying on an agent run to repair it.
 
 Server compute is an explicit trust choice. The wizard can enroll an API key, connect ChatGPT directly on the server, or skip compute and keep outline synchronization active. Pressing **Run** never publishes configuration and never copies or migrates a credential. Older embedded configuration is upcast by forward migration: portable definitions become version 2 and a complete prior model/credential binding becomes the server compute profile without returning secret material.
 
-A device connecting to a server that **already** holds an outline cannot seed it. The wizard says so and offers to adopt the server outline instead, which leaves that device's local outline behind, reachable again only by disconnecting. Local outlines are never merged.
+A device connecting to a server that **already** holds an outline cannot seed it. The native client asks `GET /api/v1/outlines` (`sync`) which outline its token opens and connects to that one. The wizard says so and offers to adopt the server outline, which downloads it with its images before the device switches, replaces the device's agents, skills and tool settings, and leaves that device's local outline behind, reachable again only by disconnecting. Local outlines are never merged.
 
 ## Token management
 
@@ -116,7 +116,7 @@ pnpm server:tokens -- create \
     --kind api --name apple-shortcuts --scope notes:create
 ```
 
-Optional flags are `--outline OUTLINE_ID` and `--expires 2027-01-01T00:00:00Z`. Device tokens use `--kind device --scope sync`. List non-secret metadata or revoke a token with:
+Optional flags are `--outline OUTLINE_ID` and `--expires 2027-01-01T00:00:00Z`. `--kind device` creates a token for another desktop, with the same scopes as the bootstrap device token; add `--scope sync` for outline synchronization alone. List non-secret metadata or revoke a token with:
 
 ```bash
 pnpm server:tokens -- list

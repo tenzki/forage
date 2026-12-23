@@ -218,6 +218,8 @@ export class OutlineSession {
         await engine.sync()
         this.recordStreamSupport(engine)
         replay = await this.repository.loadReplayInput(activeIdentity.outlineId)
+        // An empty outline stored under the server's identity could never synchronize.
+        if (!replay) throw new Error('The outline could not be loaded from the server. Check the connection and retry.')
       }
     } else {
       this.updateStatus({ syncState: { kind: 'local-only' } })
@@ -230,7 +232,10 @@ export class OutlineSession {
       this.localSequence = replay.latestLocalSequence ?? replay.checkpoint.localSequence
       sealRecoveredCheckpoint = mode === 'local'
         && this.localSequence > replay.checkpoint.localSequence
-      this.serverRevision = replay.checkpoint.serverRevision
+      this.serverRevision = Math.max(
+        replay.checkpoint.serverRevision,
+        ...replay.events.map((candidate) => candidate.revision ?? 0),
+      )
     } else {
       state = createInitialOutlineState(
         normalizeOutlinerDoc(EMPTY_DOC, this.nextId) as Record<string, unknown>,

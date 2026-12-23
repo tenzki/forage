@@ -59,7 +59,8 @@ export interface SyncRepository {
 
 export interface SyncTransport {
   status(): Promise<ServerStatus>
-  checkpoint(): Promise<unknown>
+  /** The server's current outline, optionally with its images stored on this device. */
+  checkpoint(withAssets?: boolean): Promise<unknown>
   pull(afterRevision: number, limit?: number): Promise<{
     events: EventEnvelope[]; currentRevision: number; nextAfterRevision: number | null
   }>
@@ -94,7 +95,9 @@ export class NativeSyncTransport implements SyncTransport {
   async status(): Promise<ServerStatus> {
     return serverStatusSchema.parse(await invoke('server_test_connection'))
   }
-  async checkpoint(): Promise<unknown> { return invoke('server_checkpoint') }
+  async checkpoint(withAssets = false): Promise<unknown> {
+    return withAssets ? invoke('server_checkpoint', { withAssets }) : invoke('server_checkpoint')
+  }
   async pull(afterRevision: number, limit = 100) {
     return pullEventsResponseSchema.parse(await invoke('server_pull_events', { afterRevision, limit }))
   }
@@ -115,6 +118,39 @@ function outlineStateFromCheckpoint(value: Record<string, unknown>): OutlineStat
     shortcuts: value.shortcuts as Record<string, unknown>[],
     schemaEpoch: value.schemaEpoch,
   }
+}
+
+/** Stores the server's current outline as this device's starting point for it. */
+async function storeServerOutline(
+  repository: Pick<SyncRepository, 'saveCheckpoint'>,
+  transport: Pick<SyncTransport, 'checkpoint'>,
+): Promise<{ stored: StoredCheckpoint; state: OutlineState }> {
+  const { checkpoint } = checkpointBootstrapResponseSchema.parse(await transport.checkpoint(true))
+  const state = outlineStateFromCheckpoint(checkpoint.state)
+  if (await sha256Hex(canonicalJson(state)) !== checkpoint.integrityHash) {
+    throw new Error('Server checkpoint integrity verification failed.')
+  }
+  const stateJson = JSON.stringify(checkpoint.state)
+  const stored: StoredCheckpoint = {
+    id: checkpoint.id, outlineId: checkpoint.outlineId,
+    documentVersion: checkpoint.documentVersion, schemaEpoch: checkpoint.schemaEpoch,
+    localSequence: 0, serverRevision: checkpoint.revision, stateJson,
+    integrityHash: await sha256Hex(stateJson), createdAt: new Date().toISOString(),
+  }
+  await repository.saveCheckpoint(stored)
+  return { stored, state }
+}
+
+/**
+ * Makes sure this device holds a copy of the connected server's outline before it switches
+ * to it, so that the next start does not depend on the network.
+ */
+export async function loadServerOutline(
+  repository: Pick<SyncRepository, 'loadReplayInput' | 'saveCheckpoint'>,
+  transport: Pick<SyncTransport, 'checkpoint'>,
+  outlineId: string,
+): Promise<void> {
+  if (!await repository.loadReplayInput(outlineId)) await storeServerOutline(repository, transport)
 }
 
 export class DesktopSyncEngine {
@@ -166,19 +202,8 @@ export class DesktopSyncEngine {
       let replay = await this.repository.loadReplayInput(outlineId)
       let revision = 0
       if (!replay) {
-        const checkpoint = bootstrap
-        const bootstrapState = outlineStateFromCheckpoint(checkpoint.state)
-        const actualHash = await sha256Hex(canonicalJson(bootstrapState))
-        if (actualHash !== checkpoint.integrityHash) throw new Error('Server checkpoint integrity verification failed.')
-        const stateJson = JSON.stringify(checkpoint.state)
-        const storedCheckpoint: StoredCheckpoint = {
-          id: checkpoint.id, outlineId: checkpoint.outlineId,
-          documentVersion: checkpoint.documentVersion, schemaEpoch: checkpoint.schemaEpoch,
-          localSequence: 0, serverRevision: checkpoint.revision, stateJson,
-          integrityHash: checkpoint.integrityHash, createdAt: new Date().toISOString(),
-        }
-        await this.repository.saveCheckpoint(storedCheckpoint)
-        revision = checkpoint.revision
+        const { stored: storedCheckpoint, state: bootstrapState } = await storeServerOutline(this.repository, this.transport)
+        revision = storedCheckpoint.serverRevision
         replay = await this.repository.loadReplayInput(outlineId) ?? {
           checkpoint: storedCheckpoint,
           state: bootstrapState,
@@ -306,6 +331,9 @@ export class DesktopSyncEngine {
         outbox = outbox.slice(page.length)
         continue
       }
+      if (response.currentRevision < revision) {
+        throw new Error('The outline on this server is older than the one this device last synchronized with.')
+      }
       rebases += 1
       if (rebases > MAX_REBASES) throw new Error('The server kept changing during synchronization.')
       const rebased = await this.rebaseOutbox(outlineId, outbox, response)
@@ -330,6 +358,15 @@ export class DesktopSyncEngine {
   ): Promise<{ outbox: EventEnvelope[]; revision: number } | null> {
     const replayBeforeRemote = await this.repository.loadReplayInput(outlineId)
     if (!replayBeforeRemote) throw new Error('A local checkpoint is required before rebase.')
+    const [firstPending] = await this.repository.pending(outlineId, 1)
+    if (firstPending && firstPending.localSequence <= replayBeforeRemote.checkpoint.localSequence) {
+      this.transition({
+        kind: 'conflict',
+        message: 'Edits made while this device was disconnected cannot be combined with the changes on the server. They are still saved on this device.',
+        eventIds: outbox.map((event) => event.id),
+      })
+      return null
+    }
     const outboxIds = new Set(outbox.map((event) => event.id))
     let baseState = replayOutlineEvents(
       replayBeforeRemote.state,
