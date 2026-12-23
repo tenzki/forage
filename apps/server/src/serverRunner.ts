@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   AgentRuntimeError,
   type ActivityEvent,
@@ -19,7 +20,6 @@ export interface ServerAgentRunnerOptions {
   repository: { agentStore: AgentStore } & Pick<OutlineSyncStore, 'commitAgentResult'>
   credentials: ServerCredentialService
   tools: RuntimeTool[] | ((run: AgentRunRecord, credential: ResolvedModelCredential) => RuntimeTool[])
-  workerId: string
   leaseMs: number
   maxBackoffMs?: number
   /** The model the Pi turn runs on; defaults to the credential's provider and the run's model. */
@@ -30,14 +30,16 @@ export interface ServerAgentRunnerOptions {
 export class ServerAgentRunner {
   constructor(private readonly options: ServerAgentRunnerOptions) {}
 
+  /** Execute a claimed run. Every write is fenced by the lease owner that claimed this attempt. */
   async execute(run: AgentRunRecord): Promise<void> {
+    const owner = requireOwner(run)
     const controller = new AbortController()
     let leaseLost = false
     let mcp: Awaited<ReturnType<typeof openMcpTools>> | undefined
     const renew = async (): Promise<void> => {
       try {
         const state = await this.options.repository.agentStore.renewLease(
-          run.id, this.options.workerId, new Date(), this.options.leaseMs,
+          run.id, owner, new Date(), this.options.leaseMs,
         )
         if (!state.owned) { leaseLost = true; controller.abort(new Error('lease_lost')) }
         else if (state.cancelRequested) controller.abort(new DOMException('Cancelled', 'AbortError'))
@@ -62,20 +64,20 @@ export class ServerAgentRunner {
       const { result, turn } = await this.runTurn(run, credential, [...tools, ...(mcp?.tools ?? [])], controller.signal)
       await renew()
       if (leaseLost || controller.signal.aborted) throw controller.signal.reason ?? new Error('lease_lost')
-      await this.options.repository.commitAgentResult(run.id, this.options.workerId, result, turn)
+      await this.options.repository.commitAgentResult(run.id, owner, result, turn)
     } catch (error) {
       const current = await this.options.repository.agentStore.getRun(run.outlineId, run.id)
       if (!current || ['completed', 'failed', 'cancelled', 'interrupted'].includes(current.status)) return
-      if (leaseLost) return
+      if (leaseLost || current.leaseOwner !== owner) return
       if (isAbortError(error) || controller.signal.aborted) {
-        try { await this.options.repository.agentStore.finishCancelled(run.id, this.options.workerId) } catch { /* lease may have moved */ }
+        try { await this.options.repository.agentStore.finishCancelled(run.id, owner) } catch { /* lease may have moved */ }
         return
       }
       const classified = classifyRunFailure(error)
       // The lease moved while committing: the run now belongs to another worker, which settles it.
       if (classified.code === 'lease_lost') return
       if (classified.code === 'run_cancelled') {
-        try { await this.options.repository.agentStore.finishCancelled(run.id, this.options.workerId) } catch { /* lease may have moved */ }
+        try { await this.options.repository.agentStore.finishCancelled(run.id, owner) } catch { /* lease may have moved */ }
         return
       }
       const backoff = Math.min(this.options.maxBackoffMs ?? 300_000, 1_000 * (2 ** Math.max(0, run.attemptCount - 1)))
@@ -85,7 +87,7 @@ export class ServerAgentRunner {
           label: classified.code.replaceAll('_', ' '), detail: classified.detail, status: 'error',
         })
         await this.options.repository.agentStore.fail(
-          run.id, this.options.workerId, classified.code, classified.retryable, new Date(), backoff,
+          run.id, owner, classified.code, classified.retryable, new Date(), backoff,
         )
       } catch (settleError) {
         if (!(settleError instanceof AgentStoreError && settleError.code === 'lease_lost')) throw settleError
@@ -100,7 +102,7 @@ export class ServerAgentRunner {
     const model = this.options.piModelFactory
       ? await this.options.piModelFactory(credential, run)
       : await createServerPiModel(credential, run.input.agent.modelId)
-    const execution = await this.options.repository.agentStore.openDurableExecution(run.id, this.options.workerId)
+    const execution = await this.options.repository.agentStore.openDurableExecution(run.id, requireOwner(run))
     const conversation = await openCallConversation(this.options.repository.agentStore, run, async () => execution.storage)
     try {
       const result = await runServerPiTurn(run.input, {
@@ -145,6 +147,11 @@ function safeFailureDetail(error: unknown): string {
     .trim().slice(0, 2_000) || 'Agent execution failed.'
 }
 
+function requireOwner(run: AgentRunRecord): string {
+  if (!run.leaseOwner) throw new AgentStoreError('lease_lost', 'Only a claimed run can be executed.')
+  return run.leaseOwner
+}
+
 function isAbortError(error: unknown): boolean { return error instanceof Error && error.name === 'AbortError' }
 
 export interface ServerAgentWorkerOptions {
@@ -158,7 +165,13 @@ export interface ServerAgentWorkerOptions {
   leaseMs: number
   onError?: (error: unknown, run: AgentRunRecord) => void
   onClassificationError?: (error: unknown, job: CaptureClassificationJob) => void
+  /** Receives a failure to look for work, such as a database outage. The worker keeps polling. */
+  onPollError?: (error: unknown) => void
 }
+
+/** The delay after a failed poll doubles from the first value up to the second. */
+const POLL_RETRY_MS = 1_000
+const MAX_POLL_RETRY_MS = 30_000
 
 export class ServerAgentWorker {
   private stopping = false
@@ -185,7 +198,7 @@ export class ServerAgentWorker {
     let claimed = 0
     const { classifier } = this.options
     while (classifier && !this.stopping && this.active.size < Math.max(1, this.options.concurrency)) {
-      const job = await this.options.store.claimNextClassification(this.options.workerId, new Date(), this.options.leaseMs)
+      const job = await this.options.store.claimNextClassification(this.newLeaseOwner(), new Date(), this.options.leaseMs)
       if (!job) break
       claimed += 1
       let classification!: Promise<void>
@@ -198,7 +211,7 @@ export class ServerAgentWorker {
       this.active.add(classification)
     }
     while (!this.stopping && this.active.size < Math.max(1, this.options.concurrency)) {
-      const run = await this.options.store.claimNext(this.options.workerId, new Date(), this.options.leaseMs)
+      const run = await this.options.store.claimNext(this.newLeaseOwner(), new Date(), this.options.leaseMs)
       if (!run) break
       claimed += 1
       let execution!: Promise<void>
@@ -219,15 +232,34 @@ export class ServerAgentWorker {
   }
 
   private async loop(): Promise<void> {
+    let failures = 0
     while (!this.stopping) {
-      await this.tick()
-      if (!this.stopping) await this.waitForPoll()
+      let delayMs = this.options.pollMs
+      try {
+        await this.tick()
+        failures = 0
+      } catch (error) {
+        if (this.options.onPollError) this.options.onPollError(error)
+        else console.error('Looking for agent work failed:', error)
+        delayMs = Math.max(delayMs, Math.min(MAX_POLL_RETRY_MS, POLL_RETRY_MS * (2 ** failures)))
+        failures += 1
+      }
+      if (!this.stopping) await this.waitForPoll(delayMs)
     }
   }
 
-  private waitForPoll(): Promise<void> {
+  /**
+   * Every claim gets its own owner. A worker can claim a run again while its earlier attempt is
+   * still winding down, for example after the computer slept past the lease. With a shared owner
+   * the earlier attempt could settle the run in place of the new one.
+   */
+  private newLeaseOwner(): string {
+    return `${this.options.workerId}:${randomUUID()}`
+  }
+
+  private waitForPoll(delayMs: number): Promise<void> {
     return new Promise((resolve) => {
-      const timer = setTimeout(finish, Math.max(10, this.options.pollMs))
+      const timer = setTimeout(finish, Math.max(10, delayMs))
       const worker = this
       function finish() {
         clearTimeout(timer)

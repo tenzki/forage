@@ -9,13 +9,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createInitialOutlineState, parseEventEnvelope, type EventEnvelope } from '@forage/domain'
 import { repairSystemNodes } from '@forage/document'
 import type { RunInput } from '@forage/agent-contracts'
-import { encodeRunCursor, type AdmitRunInput, type AgentRunRecord } from './agentStore'
+import { fauxAssistantMessage, fauxToolCall, scriptedModel } from '@forage/pi-runtime/test-support'
+import { encodeRunCursor, type AdmitRunInput, type AgentRunRecord, type AgentStore } from './agentStore'
 import { ServerCredentialService } from './credentialService'
 import { applyMigrations, loadMigrations } from './migrate'
 import { PostgresServerRepository } from './postgres'
 import { PostgresProviderCredentialStore } from './postgresCredentialStore'
 import { InMemoryServerRepository, requireBoundOutline, type BootstrapResult, type ServerRepository } from './repository'
-import { ServerAgentWorker, classifyRunFailure } from './serverRunner'
+import type { ServerPiModel } from './piExecutor'
+import { ServerAgentRunner, ServerAgentWorker, classifyRunFailure } from './serverRunner'
 import { CaptureClassifier } from './services/captureClassifier'
 
 const connectionString = process.env.TEST_DATABASE_URL
@@ -99,6 +101,31 @@ function postgresBackend(): Backend {
     },
     sql: () => pool,
   }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
+/** Gives an outdated attempt time to do its damage; nothing signals that it did none. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 300))
+
+/** A worker whose claims can be moved past an earlier lease, as when a computer wakes from sleep. */
+function resumingWorker(store: AgentStore, parts: { runner?: ServerAgentRunner; classifier?: CaptureClassifier }) {
+  const clock = { skewMs: 5_000 }
+  const now = () => new Date(Date.now() + clock.skewMs)
+  const worker = new ServerAgentWorker({
+    store: {
+      claimNext: async (owner, _now, leaseMs) => parts.runner ? store.claimNext(owner, now(), leaseMs) : null,
+      claimNextClassification: (owner, _now, leaseMs) => store.claimNextClassification(owner, now(), leaseMs),
+    },
+    runner: parts.runner ?? ({ execute: async () => undefined } as never), classifier: parts.classifier,
+    workerId: 'worker', concurrency: 2, pollMs: 10, leaseMs: 60_000,
+  })
+  return { worker, clock }
 }
 
 function seedState() {
@@ -194,6 +221,25 @@ describe.each([inMemoryBackend(), postgresBackend()])('repository contract: $nam
       const next = await f.agentStore.claimNext('other', later, 1_000)
       expect(next?.id).not.toBe('run-mcp')
       expect(await f.agentStore.getRun(OUTLINE_ID, 'run-mcp')).toMatchObject({ status: 'failed', errorCode: 'attempts_exhausted', attemptCount: 1 })
+    })
+
+    databaseRule('closes the last attempt of a run that ends when its lease expires', async () => {
+      const f = await seeded()
+      await f.admit('run-exhausted', {}, { maxAttempts: 2 })
+      const now = Date.now()
+      await f.agentStore.claimNext('first', new Date(now + 5_000), 1_000)
+      await f.agentStore.claimNext('second', new Date(now + 10_000), 1_000)
+      expect(await f.agentStore.claimNext('third', new Date(now + 20_000), 1_000)).toBeNull()
+
+      expect(await f.agentStore.getRun(OUTLINE_ID, 'run-exhausted')).toMatchObject({ status: 'failed', errorCode: 'attempts_exhausted' })
+      const attempts = await backend.sql!().query(
+        `SELECT status, error_code, finished_at IS NOT NULL AS finished FROM agent_run_attempts
+         WHERE run_id = 'run-exhausted' ORDER BY attempt_number`,
+      )
+      expect(attempts.rows).toEqual([
+        { status: 'lease_lost', error_code: 'lease_lost', finished: true },
+        { status: 'lease_lost', error_code: 'lease_lost', finished: true },
+      ])
     })
 
     rule('records the same attempt limit for the runs a capture admits', async () => {
@@ -358,6 +404,42 @@ describe.each([inMemoryBackend(), postgresBackend()])('repository contract: $nam
       expect(await f.revision()).toBe(1)
     })
 
+    rule.each(['fails', 'finishes'])('ignores an outdated attempt that %s after the same worker claimed the run again', async (outcome) => {
+      const f = await seeded()
+      await f.admit('run-resumed')
+      const attempts = [deferred<ServerPiModel>(), deferred<ServerPiModel>()]
+      let started = 0
+      const runner = new ServerAgentRunner({
+        repository: f.repository, tools: [], leaseMs: 60_000,
+        credentials: { resolve: async () => ({ provider: 'openai', apiKey: 'sk-a-very-long-secret-api-key' }) } as never,
+        piModelFactory: () => attempts[started++]!.promise,
+      })
+      const { worker, clock } = resumingWorker(f.agentStore, { runner })
+      const answer = (value: string) => scriptedModel([
+        fauxAssistantMessage(fauxToolCall('emit_outline', { nodes: [{ text: value }], sources: [] })),
+      ])
+
+      await worker.tick()
+      await vi.waitFor(() => expect(started).toBe(1))
+      // The computer slept past the lease: the worker claims the run again while the first attempt winds down.
+      clock.skewMs = 120_000
+      expect(await worker.tick()).toBe(1)
+      await vi.waitFor(() => expect(started).toBe(2))
+      if (outcome === 'fails') attempts[0]!.reject(new Error('socket hang up'))
+      else attempts[0]!.resolve(await answer('Outdated'))
+      await settled()
+
+      expect(await f.agentStore.getRun(OUTLINE_ID, 'run-resumed')).toMatchObject({ status: 'running', attemptCount: 2, errorCode: null })
+      attempts[1]!.resolve(await answer('Current'))
+      await worker.idle()
+      expect(await f.agentStore.getRun(OUTLINE_ID, 'run-resumed')).toMatchObject({ status: 'completed', attemptCount: 2, errorCode: null })
+      const { events } = await f.agentStore.activity(OUTLINE_ID, 'run-resumed', 0, 100)
+      expect(events.filter((entry) => entry.kind === 'error')).toEqual([])
+      const committed = (await f.events()).filter((entry) => entry.origin === 'agent')
+      expect(committed).toHaveLength(1)
+      expect(JSON.stringify(committed[0]!.payload)).toContain('Current')
+    })
+
     rule('keeps revisions contiguous when a capture races an agent commit', async () => {
       const f = await seeded()
       const result = { version: 1 as const, nodes: [text('Root')], sources: [] }
@@ -511,12 +593,12 @@ describe.each([inMemoryBackend(), postgresBackend()])('repository contract: $nam
     function classifierFor(f: Awaited<ReturnType<typeof seeded>>, select: () => Promise<string[]>, overrides: Partial<ConstructorParameters<typeof CaptureClassifier>[0]> = {}) {
       const failures: unknown[] = []
       const classifier = new CaptureClassifier({
-        store: f.agentStore, workerId: 'classifier', classifyFailure: classifyRunFailure, maxBackoffMs: 0,
+        store: f.agentStore, classifyFailure: classifyRunFailure, maxBackoffMs: 0,
         dispatcherForAgent: async () => ({ classify: select }),
         onError: (error) => failures.push(error), ...overrides,
       })
       const classifyNext = async (): Promise<boolean> => {
-        const job = await f.agentStore.claimNextClassification('classifier', new Date(Date.now() + 5_000), 60_000)
+        const job = await f.agentStore.claimNextClassification('worker', new Date(Date.now() + 5_000), 60_000)
         if (job) await classifier.execute(job)
         return Boolean(job)
       }
@@ -555,7 +637,7 @@ describe.each([inMemoryBackend(), postgresBackend()])('repository contract: $nam
       const restarted = backend.name === 'in-memory' ? f.repository : backend.open()
       const seen: unknown[] = []
       const classifier = new CaptureClassifier({
-        store: restarted.agentStore, workerId: 'worker-after-restart', classifyFailure: classifyRunFailure,
+        store: restarted.agentStore, classifyFailure: classifyRunFailure,
         dispatcherForAgent: async () => ({ classify: async (input) => { seen.push(input); return ['research'] } }),
       })
       const worker = new ServerAgentWorker({
@@ -623,6 +705,30 @@ describe.each([inMemoryBackend(), postgresBackend()])('repository contract: $nam
       })
       expect(await f.agentStore.listRuns(OUTLINE_ID, 10)).toEqual([])
       expect((await f.events()).map((entry) => entry.type)).toEqual(['note.created'])
+    })
+
+    rule('ignores an outdated classification attempt after the same worker claimed the job again', async () => {
+      const f = await seeded()
+      await f.publishAutomation(true)
+      const created = await f.repository.createNote(f.api, 'capture', { text: 'https://example.com/post' })
+      const attempts = [deferred<string[]>(), deferred<string[]>()]
+      let started = 0
+      const { classifier } = classifierFor(f, () => attempts[started++]!.promise)
+      const { worker, clock } = resumingWorker(f.agentStore, { classifier })
+
+      await worker.tick()
+      await vi.waitFor(() => expect(started).toBe(1))
+      clock.skewMs = 120_000
+      expect(await worker.tick()).toBe(1)
+      await vi.waitFor(() => expect(started).toBe(2))
+      attempts[0]!.reject(new Error('socket hang up'))
+      await settled()
+
+      expect(await f.agentStore.classification(OUTLINE_ID, created.response.noteId)).toMatchObject({ status: 'running', attemptCount: 2, errorCode: null })
+      attempts[1]!.resolve(['research'])
+      await worker.idle()
+      expect(await f.agentStore.classification(OUTLINE_ID, created.response.noteId)).toMatchObject({ status: 'completed', attemptCount: 2 })
+      expect((await f.agentStore.listRuns(OUTLINE_ID, 10)).map((run) => run.skillId)).toEqual(['research'])
     })
 
     rule('recovers a classification whose worker died holding the lease, within the attempt bound', async () => {

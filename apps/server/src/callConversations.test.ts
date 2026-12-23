@@ -79,7 +79,7 @@ async function conversationServer(options: { budget?: number; tools?: RuntimeToo
 
   const scripts: FauxResponseStep[][] = []
   const runner = new ServerAgentRunner({
-    repository, credentials, tools: options.tools ?? [], workerId: 'worker', leaseMs: 30_000,
+    repository, credentials, tools: options.tools ?? [], leaseMs: 30_000,
     piModelFactory: async () => scriptedModel(scripts.shift() ?? []),
   })
   let invocations = 0

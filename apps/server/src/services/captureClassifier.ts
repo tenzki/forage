@@ -16,7 +16,6 @@ export const DEFAULT_CLASSIFICATION_DEADLINE_MS = 15_000
 
 export interface CaptureClassifierOptions {
   store: Pick<AgentStore, 'automationContext' | 'completeClassification' | 'failClassification'>
-  workerId: string
   /** Resolves the dispatcher agent's model. It must fail, not return a stale model, when the credential is not connected. */
   dispatcherForAgent: (context: DispatcherAgentContext) => Promise<DispatcherClassifier | undefined>
   /** Decides whether a failure is worth another attempt. */
@@ -39,7 +38,10 @@ export class CaptureClassifier {
   constructor(private readonly options: CaptureClassifierOptions) {}
 
   async execute(job: CaptureClassificationJob): Promise<void> {
-    const { store, workerId } = this.options
+    const { store } = this.options
+    // The owner that claimed this attempt fences it from a later attempt of the same worker.
+    const owner = job.leaseOwner
+    if (!owner) throw new AgentStoreError('lease_lost', 'Only a claimed classification can be executed.')
     try {
       const context = await store.automationContext(job.outlineId)
       const environment: AutomationEnvironment = {
@@ -55,7 +57,7 @@ export class CaptureClassifier {
       const request = planAutomationAdmissions(base).classification
       // Automation was disabled or the policy stopped delegating since the capture: nothing to admit.
       if (!context || !request) {
-        await store.completeClassification(job.id, workerId, [])
+        await store.completeClassification(job.id, owner, [])
         return
       }
       const agent = context.configuration.agents.find((candidate) => candidate.id === request.agentId)!
@@ -68,13 +70,13 @@ export class CaptureClassifier {
         text: job.capture.text, source: job.capture.source ?? {}, allowedSkillIds: request.allowedSkillIds,
       }, AbortSignal.timeout(this.options.deadlineMs ?? DEFAULT_CLASSIFICATION_DEADLINE_MS))
       const { admissions } = planAutomationAdmissions({ ...base, selectedSkillIds })
-      await store.completeClassification(job.id, workerId, admissions)
+      await store.completeClassification(job.id, owner, admissions)
     } catch (error) {
       this.options.onError?.(error, job)
       const failure = this.options.classifyFailure(error)
       const backoffMs = Math.min(this.options.maxBackoffMs ?? 300_000, 1_000 * (2 ** Math.max(0, job.attemptCount - 1)))
       try {
-        await store.failClassification(job.id, workerId, failure, new Date(), backoffMs)
+        await store.failClassification(job.id, owner, failure, new Date(), backoffMs)
       } catch (settleError) {
         // Another worker took the job over after this one's lease expired.
         if (!(settleError instanceof AgentStoreError && settleError.code === 'lease_lost')) throw settleError

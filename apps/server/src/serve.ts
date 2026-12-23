@@ -1,7 +1,7 @@
-import { Pool } from 'pg'
 import { buildServer } from './app.js'
 import { loadServerConfig, publicConfigForLogging } from './config.js'
 import { PostgresServerRepository } from './postgres.js'
+import { createServerPool } from './postgresPool.js'
 import { FileSystemAssetStorage } from './assets.js'
 import { PostgresProviderCredentialStore } from './postgresCredentialStore.js'
 import { ServerCredentialService } from './credentialService.js'
@@ -17,7 +17,9 @@ import { loadBackendMcp } from './mcp.js'
 const config = loadServerConfig(process.env)
 const mcp = await loadBackendMcp(process.env.FORAGE_MCP_CONFIG)
 const mcpToolIds = mcp.inventory.filter((connection) => connection.enabled && !connection.error).flatMap((connection) => connection.tools.map((tool) => tool.id))
-const pool = new Pool({ connectionString: config.databaseUrl, max: 10 })
+// The pool is used before the application logger exists.
+let reportDatabaseError = (error: Error): void => { console.error('Database connection dropped:', error) }
+const pool = createServerPool(config.databaseUrl, (error) => reportDatabaseError(error))
 const credentialService = new ServerCredentialService(new PostgresProviderCredentialStore(pool), {
   encryptionKeys: config.agent.encryptionKeys,
   oauth: config.agent.oauth,
@@ -58,6 +60,7 @@ const app = buildServer({
     redact: ['req.headers.authorization', 'req.headers.cookie', 'headers.authorization'],
   },
 })
+reportDatabaseError = (error) => app.log.error({ err: error }, 'Database connection dropped')
 await outlineChangeNotifier.start()
 const workerId = `worker_${config.instanceId}_${process.pid}`.slice(0, 128)
 const runner = new ServerAgentRunner({
@@ -74,13 +77,12 @@ const runner = new ServerAgentRunner({
       },
     }).generate(prompt, signal),
   }),
-  workerId,
   leaseMs: config.agent.worker.leaseSeconds * 1_000,
   maxBackoffMs: config.agent.worker.maxBackoffSeconds * 1_000,
 })
 // Captures only record a classification job; this worker-side service calls the dispatcher model.
 const classifier = new CaptureClassifier({
-  store: repository.agentStore, workerId, classifyFailure: classifyRunFailure,
+  store: repository.agentStore, classifyFailure: classifyRunFailure,
   supportedAgentToolIds: [...tools.map((tool) => tool.id), ...mcpToolIds],
   mcpInventory: mcp.inventory,
   agentMaxAttempts: config.agent.worker.maxAttempts,
@@ -100,6 +102,7 @@ const worker = new ServerAgentWorker({
   concurrency: config.agent.worker.concurrency, pollMs: config.agent.worker.pollMs,
   leaseMs: config.agent.worker.leaseSeconds * 1_000,
   onError: (error, run) => app.log.error({ error, runId: run.id }, 'Agent run did not settle; its lease will expire'),
+  onPollError: (error) => app.log.error({ err: error }, 'Looking for agent work failed; retrying'),
 })
 
 // Finished call transcripts past the age limit are deleted; replies to those calls then start over.

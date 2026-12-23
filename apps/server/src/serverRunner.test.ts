@@ -102,7 +102,7 @@ async function fixture(options: FixtureOptions = {}) {
   const models: Array<{ provider: string; id: string }> = []
   const runner = new ServerAgentRunner({
     mcpConnections: options.mcpConnections,
-    repository, credentials, tools: options.tools?.(repository) ?? [], workerId: 'worker', leaseMs: 30_000,
+    repository, credentials, tools: options.tools?.(repository) ?? [], leaseMs: 30_000,
     piModelFactory: async (credential, run) => {
       const { model } = await createServerPiModel(credential, run.input.agent.modelId)
       models.push({ provider: model.provider, id: model.id })
@@ -275,6 +275,31 @@ describe('server agent worker', () => {
     expect(store.claimNext).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps polling with growing delays while the store is unreachable', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = { id: 'run-after-outage' }
+      const outage = new Error('connection terminated')
+      const store = { claimNext: vi.fn()
+        .mockRejectedValueOnce(outage).mockRejectedValueOnce(outage).mockResolvedValueOnce(run).mockResolvedValue(null) }
+      const execute = vi.fn(async () => undefined)
+      const onPollError = vi.fn()
+      const worker = new ServerAgentWorker({
+        store: store as never, runner: { execute } as never,
+        workerId: 'worker', concurrency: 1, pollMs: 100, leaseMs: 30_000, onPollError,
+      })
+      worker.start()
+      await vi.advanceTimersByTimeAsync(999)
+      expect(store.claimNext).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(store.claimNext).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(execute).toHaveBeenCalledWith(run)
+      expect(onPollError.mock.calls).toEqual([[outage], [outage]])
+      await worker.stop()
+    } finally { vi.useRealTimers() }
+  })
+
   it('wakes a sleeping worker immediately for graceful shutdown', async () => {
     vi.useFakeTimers()
     const store = { claimNext: vi.fn(async () => null) }
@@ -301,7 +326,7 @@ describe('server agent worker', () => {
         agentStore: repository.agentStore,
         commitAgentResult: async () => { throw new DomainError('lease_lost', 'Run lease was lost.') },
       },
-      credentials, tools: [], workerId: 'worker', leaseMs: 30_000,
+      credentials, tools: [], leaseMs: 30_000,
       piModelFactory: async () => scriptedModel([emitOutline([{ text: 'Too late' }])]),
     })
     await runner.execute((await repository.agentStore.claimNext('worker', new Date(), 30_000))!)

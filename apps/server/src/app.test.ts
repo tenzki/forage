@@ -575,7 +575,7 @@ describe('Forage server', () => {
     expect(await repository.agentStore.classification(outlineId, created.response.noteId)).toMatchObject({ status: 'queued' })
 
     const classifier = new CaptureClassifier({
-      store: repository.agentStore, workerId: 'worker', classifyFailure: classifyRunFailure, maxBackoffMs: 0,
+      store: repository.agentStore, classifyFailure: classifyRunFailure, maxBackoffMs: 0,
       dispatcherForAgent: async () => { throw new Error('provider unavailable') },
       onError: (error) => failures.push(error),
     })

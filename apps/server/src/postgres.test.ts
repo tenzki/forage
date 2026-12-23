@@ -2,6 +2,7 @@
 import { Pool } from 'pg'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PostgresServerRepository } from './postgres'
+import { createServerPool } from './postgresPool'
 import { applyMigrations, loadMigrations } from './migrate'
 import { CaptureClassifier } from './services/captureClassifier'
 import { requireBoundOutline } from './repository'
@@ -90,6 +91,41 @@ describePostgres('PostgreSQL server repository', () => {
         outline_projections, assets, outline_events, outlines, owners RESTART IDENTITY CASCADE
     `)
   })
+  it('keeps the worker running when the database drops its connections', async () => {
+    const onConnectionError = vi.fn()
+    const serverPool = createServerPool(`${connectionString}?application_name=forage_drop_test`, onConnectionError)
+    const drop = () => pool.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='forage_drop_test'")
+    const { agentStore } = new PostgresServerRepository(serverPool, { instanceId: 'drop-test' })
+    let polls = 0
+    const worker = new ServerAgentWorker({
+      store: {
+        claimNext: async (...args) => {
+          const claimed = await agentStore.claimNext(...args)
+          polls += 1
+          return claimed
+        },
+        claimNextClassification: async () => null,
+      },
+      runner: { execute: async () => undefined } as never,
+      workerId: 'worker', concurrency: 1, pollMs: 10, leaseMs: 30_000, onPollError: () => undefined,
+    })
+    try {
+      worker.start()
+      await vi.waitFor(() => expect(polls).toBeGreaterThan(0))
+      // One connection is checked out between queries and another is idle when the server drops them.
+      const held = await serverPool.connect()
+      await drop()
+      await vi.waitFor(() => expect(onConnectionError).toHaveBeenCalled())
+      await expect(held.query('SELECT 1')).rejects.toThrow()
+      held.release(true)
+      const before = polls
+      await vi.waitFor(() => expect(polls).toBeGreaterThan(before), { timeout: 5_000 })
+    } finally {
+      await worker.stop()
+      await serverPool.end()
+    }
+  })
+
   describe('redesigned provider accounts', () => {
     const providerFixture = async () => {
       const repository = new PostgresServerRepository(pool, { instanceId: 'settings-contract' })
@@ -580,7 +616,7 @@ describePostgres('PostgreSQL server repository', () => {
     // A separate worker, as after a restart, picks the job up from the database.
     const workerFor = (workerId: string) => {
       const classifier = new CaptureClassifier({
-        store: repository.agentStore, workerId, classifyFailure: classifyRunFailure, agentMaxAttempts: 2,
+        store: repository.agentStore, classifyFailure: classifyRunFailure, agentMaxAttempts: 2,
         dispatcherForAgent: async ({ outlineId }) => {
           dispatcherCalls += 1
           const probe = await pool.query('SELECT id FROM outlines WHERE id = $1 FOR UPDATE SKIP LOCKED', [outlineId])
@@ -750,8 +786,8 @@ describePostgres('PostgreSQL server repository', () => {
           effectiveToolIds: toolIds, prompt: thread.turn === 1 ? 'Research tides.' : `Reply ${thread.turn}.`, context: [], thread,
         },
       })
-      const runner = (workerId: string, responses: FauxResponseStep[]) => new ServerAgentRunner({
-        repository, credentials, tools, workerId, leaseMs: 30_000,
+      const runner = (responses: FauxResponseStep[]) => new ServerAgentRunner({
+        repository, credentials, tools, leaseMs: 30_000,
         piModelFactory: async () => scriptedModel(responses),
       })
       /** Claim the next queued run as `workerId` and execute it with scripted responses. */
@@ -759,7 +795,7 @@ describePostgres('PostgreSQL server repository', () => {
         // Claim slightly ahead: the database clock stamps admission and may run ahead of this process.
         const run = await repository.agentStore.claimNext(workerId, new Date(Date.now() + 2_000), 30_000)
         if (!run) throw new Error('No run was queued.')
-        await runner(workerId, responses).execute(run)
+        await runner(responses).execute(run)
         return (await repository.agentStore.getRun(bootstrap.outlineId, run.id))!
       }
       const turns = async (callId: string) => (await pool.query<{ turn: number; run_id: string; entries: unknown[]; entry_bytes: number }>(
@@ -840,7 +876,7 @@ describePostgres('PostgreSQL server repository', () => {
       await fixture.admit('run-reply', { callId: 'run-call', turn: 2 })
       const claimedByA = await fixture.repository.agentStore.claimNext('worker-a', new Date(Date.now() + 2_000), 30_000)
       let seenByB: Context | undefined
-      await fixture.runner('worker-a', [async () => {
+      await fixture.runner([async () => {
         // A's lease expires mid-turn and worker B takes the run over and settles it.
         await pool.query(`UPDATE agent_runs SET lease_expires_at = now() - interval '1 second' WHERE id = 'run-reply'`)
         // A's activity writes briefly lock the run row, and claims skip locked rows.
@@ -849,7 +885,7 @@ describePostgres('PostgreSQL server repository', () => {
           claimedByB = await fixture.repository.agentStore.claimNext('worker-b', new Date(Date.now() + 2_000), 30_000)
           if (!claimedByB) await new Promise((resolve) => setTimeout(resolve, 20))
         }
-        await fixture.runner('worker-b', [(context) => {
+        await fixture.runner([(context) => {
           seenByB = context
           return fauxAssistantMessage(fauxText('Answer from B.'))
         }]).execute(claimedByB!)

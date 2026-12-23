@@ -1,4 +1,4 @@
-import { invoke } from '../native/invoke'
+import { hasErrorCode, invoke } from '../native/invoke'
 import type { RunStatus, RunThread } from '@forage/agent-contracts'
 import type { ActivityEvent } from './activity'
 import { fromRuntimeEvent, runActivityLabel } from './activityCalls'
@@ -72,6 +72,8 @@ export interface ManagedServerRun {
 function isShownRun(run: RunSummary): boolean {
   return run.trigger === 'inbox_automation' || Boolean(run.callId)
 }
+
+const RUN_GONE_MESSAGE = 'This run is no longer on the server. Its history may have been cleared from another device.'
 
 const terminal = new Set<RunStatus>(['completed', 'completed_unplaced', 'failed', 'cancelled', 'interrupted'])
 
@@ -243,7 +245,11 @@ export class ServerRunManager {
       try {
         page = await this.transport.activity(runId, remembered?.lastSequence ?? 0, 100)
         run = await this.transport.run(runId)
-      } catch {
+      } catch (error) {
+        if (await this.isGone(error)) {
+          await this.forget(runId, onActivity)
+          throw new Error(RUN_GONE_MESSAGE)
+        }
         // The run remains remote and durable while the desktop is offline or
         // deliberately disconnected. Keep observing so reconnect needs no UI owner.
         await delay(Math.max(250, this.options.pollMs ?? AGENT_POLL_MS))
@@ -277,6 +283,29 @@ export class ServerRunManager {
         delay(Math.max(0, this.waitMs())),
       )
     }
+  }
+
+  /**
+   * Whether the server no longer has a run. It refuses a missing run and a missing permission
+   * with the same code, but only with permission can this device still list the outline's runs.
+   */
+  private async isGone(error: unknown): Promise<boolean> {
+    if (!hasErrorCode(error, 'authorization_denied')) return false
+    try {
+      await this.transport.runs(undefined, 1)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** End a deleted run's call and drop it, so that a restart does not observe it again. */
+  private async forget(runId: string, onActivity?: ActivityListener): Promise<void> {
+    const run = this.runs.get(runId)
+    if (!run) return
+    this.runs.delete(runId)
+    await this.persist()
+    await onActivity?.({ ...runStatusEvent({ ...run, status: 'interrupted' }), detail: RUN_GONE_MESSAGE })
   }
 
   private persist(): Promise<void> { return this.memory.save(this.remembered()) }

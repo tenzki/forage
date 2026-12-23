@@ -292,9 +292,15 @@ export class PostgresAgentStore implements AgentStore {
            AND attempt.status = 'running'`, [now],
       )
       await client.query(
-        `UPDATE agent_runs SET status = 'failed', error_code = 'attempts_exhausted', lease_owner = NULL,
-          lease_expires_at = NULL, updated_at = $1
-         WHERE status = 'running' AND lease_expires_at <= $1 AND attempt_count >= max_attempts`, [now],
+        `WITH swept AS (
+           UPDATE agent_runs SET status = 'failed', error_code = 'attempts_exhausted', lease_owner = NULL,
+             lease_expires_at = NULL, updated_at = $1
+           WHERE status = 'running' AND lease_expires_at <= $1 AND attempt_count >= max_attempts
+           RETURNING id, attempt_count
+         )
+         UPDATE agent_run_attempts attempt SET status = 'lease_lost', error_code = 'lease_lost', finished_at = $1
+         FROM swept WHERE attempt.run_id = swept.id AND attempt.attempt_number = swept.attempt_count
+           AND attempt.status = 'running'`, [now],
       )
       const candidate = await client.query<AgentRunRow>(
         `SELECT * FROM agent_runs

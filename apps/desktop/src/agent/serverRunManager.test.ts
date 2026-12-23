@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { NativeCommandError } from '../native/invoke'
 import type { ActivityEvent } from './activity'
 import { applyActivityEvent } from './activityCalls'
 import type { ServerAgentTransport } from './serverExecutor'
@@ -78,6 +79,63 @@ describe('server run manager', () => {
     for (let index = 0; index < 20 && stored[0]?.status !== 'completed'; index += 1) await Promise.resolve()
     expect(stored[0]?.status).toBe('completed')
     expect(transport.activity).toHaveBeenCalledTimes(2)
+  })
+
+  describe('when the server refuses a run', () => {
+    const denied = () => { throw new NativeCommandError('server_rejected', 'The requested resource is unavailable.', 'authorization_denied') }
+    const running: RememberedServerRun = {
+      runId: 'gone', invocationId: 'invocation', lastSequence: 0, status: 'running',
+      updatedAt: '2026-09-13T10:00:00.000Z', label: '/research tides',
+    }
+
+    it('stops observing and forgets a run whose history another device cleared', async () => {
+      const { state, memory } = memoryOf([running])
+      const transport = {
+        activity: vi.fn(async () => denied()), run: vi.fn(async () => denied()),
+        runs: vi.fn(async () => ({ runs: [], nextCursor: null })),
+      } as unknown as ServerAgentTransport
+      const manager = new ServerRunManager(transport, memory, { pollMs: 0, delay: () => new Promise((resolve) => setTimeout(resolve, 1)) })
+      const { listener, calls } = sidebar()
+
+      await manager.restore(listener)
+      await vi.waitFor(() => expect(manager.remembered()).toEqual([]))
+
+      expect(state.stored).toEqual([])
+      expect(calls()).toEqual([expect.objectContaining({ id: 'invocation', label: '/research tides', status: 'cancelled' })])
+      const requests = vi.mocked(transport.activity).mock.calls.length
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(transport.activity).toHaveBeenCalledTimes(requests)
+    })
+
+    it('settles the invocation that was waiting for the run', async () => {
+      const { memory } = memoryOf()
+      const transport = {
+        invoke: vi.fn(async () => ({ runId: 'gone', status: 'queued' as const, admittedAt: '2026-09-13T10:00:00.000Z' })),
+        activity: vi.fn(async () => denied()), runs: vi.fn(async () => ({ runs: [], nextCursor: null })),
+      } as unknown as ServerAgentTransport
+      const manager = new ServerRunManager(transport, memory, { pollMs: 0, delay: () => new Promise((resolve) => setTimeout(resolve, 1)) })
+
+      const handle = await manager.invoke({ version: 2, invocationId: 'one', sourceNodeId: 'node', skillId: 'skill', prompt: 'One', acknowledgedOutlineRevision: 1 })
+
+      await expect(handle.completion).rejects.toThrow(/no longer on the server/)
+    }, 1_000)
+
+    it('keeps a run while this device may not read runs at all', async () => {
+      const { memory } = memoryOf([running])
+      let allowed = false
+      const transport = {
+        activity: vi.fn(async () => allowed ? { events: [], nextCursor: null, status: 'completed' as const } : denied()),
+        run: vi.fn(async () => detail('gone')),
+        runs: vi.fn(async () => denied()),
+      } as unknown as ServerAgentTransport
+      const manager = new ServerRunManager(transport, memory, { pollMs: 0, delay: () => new Promise((resolve) => setTimeout(resolve, 1)) })
+      await manager.restore()
+      await vi.waitFor(() => expect(vi.mocked(transport.activity).mock.calls.length).toBeGreaterThan(3))
+      expect(manager.remembered()).toEqual([expect.objectContaining({ runId: 'gone', status: 'running' })])
+
+      allowed = true
+      await vi.waitFor(() => expect(manager.remembered()[0]?.status).toBe('completed'))
+    })
   })
 
   it('adopts an inbox automation run the server started and reports its activity', async () => {

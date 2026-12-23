@@ -152,6 +152,7 @@ export interface AgentStore {
   listRuns(outlineId: string, limit: number, cursor?: string, status?: RunStatus): Promise<AgentRunRecord[]>
   activity(outlineId: string, runId: string, afterSequence: number, limit: number): Promise<{ events: ActivityEvent[]; status: RunStatus }>
   appendActivity(runId: string, event: ActivityEvent): Promise<ActivityEvent>
+  /** `workerId` becomes the lease owner. It must differ between claims, because it fences each attempt. */
   claimNext(workerId: string, now: Date, leaseMs: number): Promise<AgentRunRecord | null>
   renewLease(runId: string, workerId: string, now: Date, leaseMs: number): Promise<{ owned: boolean; cancelRequested: boolean }>
   requestCancellation(outlineId: string, runId: string, now: Date): Promise<AgentRunRecord>
