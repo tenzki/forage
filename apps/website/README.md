@@ -61,6 +61,9 @@ elderflower in the workflow section and the closing invitation free of imagery.
 The product preview is an accessible HTML/CSS illustration, not a live editor.
 Navigation is the only client-side script; the menu also works without JavaScript.
 
-This package uses Astro 5 to stay compatible with the workspace's Vite 6
-override. A scoped `astro>zod` override preserves Astro's Zod 3 dependency while
-the rest of the workspace continues using Zod 4.
+This package uses Astro 7, which needs Vite 8 and Node.js 22.23.4 or newer. The
+rest of the workspace stays on Vite 6, so `pnpm-workspace.yaml` scopes Vite 8 to
+this package and Astro's own dependencies. Astro 7 also strips whitespace between
+inline elements across line breaks; write `{" "}` where a space must survive.
+The dev and preview scripts pass `--ignore-lock` because Astro 7 otherwise detaches
+the server into the background when a coding agent starts it.

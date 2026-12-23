@@ -4,24 +4,25 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "astro dev --host 127.0.0.1 --port 4321",
+    "dev": "astro dev --host 127.0.0.1 --port 4321 --ignore-lock",
     "build": "astro check && astro build && node scripts/check-build.mjs",
     "typecheck": "astro check",
-    "preview": "astro preview --host 127.0.0.1 --port 4321",
+    "preview": "astro preview --host 127.0.0.1 --port 4321 --ignore-lock",
     "vectorize:images": "node scripts/vectorize-images.mjs",
     "benchmark:images": "node scripts/benchmark-images.mjs",
     "prototype:squares": "node scripts/prototype-botanical-squares.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.2",
-    "astro": "^5.18.0",
-    "sharp": "^0.34.5"
+    "astro": "^7.5.3",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.6",
+    "@astrojs/check": "^0.9.12",
     "@tailwindcss/vite": "^4.3.5",
     "svgo": "4.1.0",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vite": "8.4.5"
   }
 }
