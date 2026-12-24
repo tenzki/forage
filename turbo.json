@@ -1,6 +1,7 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "ui": "tui",
+  "globalDependencies": ["tsconfig.json"],
   "tasks": {
     "dev": {
       "cache": false,
@@ -28,6 +29,11 @@
       ],
       "env": ["WEBSITE_URL"],
       "outputs": ["dist/**"]
+    },
+    "@forage/desktop#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/extensions/**"]
     },
     "forage-sidecar#build": {
       "dependsOn": ["^build"],

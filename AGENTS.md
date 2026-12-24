@@ -23,6 +23,9 @@ pnpm dev:down            # Stop local compose infrastructure
 pnpm --filter @forage/desktop dev:web  # Browser-only Vite frontend on :1420
 pnpm build               # Turbo build/typecheck for desktop and server
 pnpm tauri -- build      # Bundle the macOS app
+pnpm check               # full gate: typechecks, builds, Vitest with PostgreSQL, cargo test
+pnpm check:js            # the same without Rust; fails when PostgreSQL is unreachable
+pnpm check:native        # frontend/sidecar builds, native verification types, cargo test
 pnpm test                # root Vitest suite (setup: apps/desktop/src/test-setup.ts)
 pnpm exec vitest run apps/desktop/src/path/to/file.test.ts  # single test file
 pnpm exec vitest run -t "test name"               # single test by name
@@ -33,7 +36,7 @@ Prerequisites: Node.js 22.19+ (both the Pi Durable sidecar and server), pnpm 10.
 The sidecar builds self-contained Node.js ESM entries as a pnpm workspace package in `apps/desktop/src-tauri/resources/pi/sidecar/`;
 `pnpm install` at root handles both the webview and sidecar in one step.
 
-There is no linter. `tsconfig.json` is strict and has `noUnusedLocals`/`noUnusedParameters`, so `tsc` is the gate.
+There is no linter. `tsconfig.json` is strict and has `noUnusedLocals`/`noUnusedParameters`, so `tsc` is the gate. `pnpm test` does not typecheck the desktop or server, run Rust tests, or fail when the PostgreSQL suites are skipped; run `pnpm check` before calling a change done.
 
 Anything touching custom native persistence/sync commands or `plugin-store` only works in the Tauri app (`pnpm dev` or `pnpm dev:desktop`), not the browser-only `dev:web` command.
 

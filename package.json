@@ -18,6 +18,9 @@
     "build:website": "pnpm --filter @forage/website build",
     "typecheck:website": "pnpm --filter @forage/website typecheck",
     "knip": "knip",
+    "check": "pnpm check:js && pnpm check:native",
+    "check:js": "node scripts/require-postgres.mjs && pnpm test:workspace && turbo run build && vitest run",
+    "check:native": "turbo run build --filter=@forage/desktop --filter=forage-sidecar && pnpm --filter @forage/desktop build:workspace-verify && cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "test": "pnpm test:workspace && pnpm test:build && vitest run",
     "test:workspace": "node --test scripts/*.test.mjs",
     "test:build": "turbo run build --filter=!@forage/desktop --filter=!@forage/website --filter=!@forage/server"
