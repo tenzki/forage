@@ -588,12 +588,10 @@ export function ActivitySidebar({
       {!collapsed && !openGroup && (
         <>
           <div className="activity-sidebar-header">
-            <div>
-              <h2>Activity</h2>
-              <p>{activitySummary(groups)}</p>
-            </div>
+            <h2>Activity</h2>
           </div>
           <div className="activity-clear-row">
+            <p>{activitySummary(groups)}</p>
             <button type="button" className="activity-clear" onClick={onClear} disabled={!calls.length}>
               <Eraser aria-hidden="true" /> Clear activity
             </button>

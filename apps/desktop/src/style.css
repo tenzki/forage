@@ -528,30 +528,6 @@ body {
   border-left: 0;
 }
 
-.activity-sidebar-header {
-  display: flex;
-  align-items: center;
-}
-
-.activity-sidebar-header {
-  min-height: 62px;
-  justify-content: space-between;
-  padding: 12px 12px 10px 16px;
-  border-bottom: 1px solid var(--color-rule-soft);
-}
-
-.activity-sidebar-header h2 {
-  color: #27232f;
-  font-size: 14px;
-  font-weight: 650;
-}
-
-.activity-sidebar-header p {
-  margin-top: 1px;
-  color: #9994a1;
-  font-size: 11px;
-}
-
 .activity-list {
   min-height: 0;
   flex: 1;
@@ -610,15 +586,23 @@ body {
 .workspace-web-pane > .link-peek-pane { flex: 1; }
 .pane-unavailable { padding: 24px; }
 
+.outline-document {
+  --outline-control-width: 52px;
+  --outline-end-gutter: 32px;
+  max-width: calc(680px + var(--outline-control-width) + var(--outline-end-gutter));
+  margin: 0 auto;
+  padding: 32px var(--outline-end-gutter) 24px;
+  padding-left: var(--outline-control-width);
+}
+
+.workspace-outline-pane[data-home] .outline-document {
+  padding-top: 28px;
+}
+
 .outliner-editor {
   font-family: var(--outline-font, var(--font-sans));
   font-size: var(--outline-font-size, 15px);
   --outline-indent: 26px;
-  --outline-control-width: 52px;
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 20px 32px 24px;
-  padding-left: var(--outline-control-width);
 }
 
 .outliner-editor .ProseMirror {
@@ -2176,8 +2160,6 @@ kbd {
 }
 
 .outline-backlinks {
-  max-width: 696px;
-  margin: 12px auto 0;
   padding: 9px 12px;
   border: 1px solid var(--color-lilac);
   border-radius: 8px;
@@ -3429,6 +3411,9 @@ body.is-dragging-rule * {
 @layer components {
   :root {
     color-scheme: light;
+    --workspace-header-height: 48px;
+    --sidebar-toggle-size: 30px;
+    --sidebar-toggle-inset: calc((var(--workspace-header-height) - var(--sidebar-toggle-size)) / 2);
     --paper: var(--color-paper);
     --paper-raised: var(--color-paper-raised);
     --paper-sunk: var(--color-paper-sunk);
@@ -3679,27 +3664,7 @@ body.is-dragging-rule * {
     color: var(--osui-agent);
   }
 
-  /* Agent activity */
-  .activity-sidebar-header {
-    min-height: 60px;
-    border-color: var(--osui-border);
-  }
-
-  .activity-sidebar-header h2 {
-    color: var(--osui-ink);
-    font-size: 13px;
-  }
-
-  .activity-sidebar-header p {
-    color: var(--osui-faint);
-  }
-
   /* Editor: preserve structure, replace the visual baseline. */
-  .outliner-editor {
-    max-width: 800px;
-    padding-top: 28px;
-  }
-
   .outliner-editor p {
     border-radius: 6px;
     color: var(--color-ink);
@@ -4467,13 +4432,13 @@ body.is-dragging-rule * {
 
   .outline-sidebar {
     gap: 2px;
-    padding: 14px 10px 12px;
+    padding: 0 10px 12px;
     border-right: 1px solid var(--rule-soft);
     background: var(--paper);
   }
 
   .outline-sidebar.is-collapsed {
-    padding: 14px 6px 12px;
+    padding: 0 6px 12px;
   }
 
   .sidebar-header {
@@ -4482,12 +4447,14 @@ body.is-dragging-rule * {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 0 12px 8px;
+    min-height: var(--workspace-header-height);
+    padding-left: 8px;
+    margin-bottom: 8px;
   }
 
   .outline-sidebar.is-collapsed .sidebar-header {
     flex-direction: column-reverse;
-    padding: 0 0 14px;
+    padding: var(--sidebar-toggle-inset) 0 6px;
   }
 
   .sidebar-brand {
@@ -4728,13 +4695,6 @@ body.is-dragging-rule * {
   }
 
   /* ---------- Toolbar ---------- */
-  .outline-toolbar-bar {
-    min-height: 48px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--rule-soft);
-    background: var(--paper-raised);
-  }
-
   .toolbar-divider {
     width: 1px;
     height: 16px;
@@ -4770,8 +4730,6 @@ body.is-dragging-rule * {
 
   /* ---------- Outline ---------- */
   .outliner-editor {
-    max-width: calc(680px + var(--outline-control-width) + 32px);
-    padding-top: 56px;
     color: var(--ink);
     font-size: 15px;
     line-height: 1.45;
@@ -4779,6 +4737,10 @@ body.is-dragging-rule * {
 
   .outliner-editor li {
     padding: 2px 0;
+  }
+
+  .outliner-editor li.zoom-ancestor {
+    padding-block: 0;
   }
 
   .outliner-editor p {
@@ -5028,8 +4990,7 @@ body.is-dragging-rule * {
 
   /* ---------- Backlinks ---------- */
   .outline-backlinks {
-    max-width: 680px;
-    margin: 24px auto 48px;
+    margin-top: 28px;
     padding: 16px 0 0;
     border: 0;
     border-top: 1px solid var(--rule-soft);
@@ -5055,6 +5016,7 @@ body.is-dragging-rule * {
 
   .outline-backlinks button {
     width: 100%;
+    overflow-wrap: anywhere;
     padding: 8px 12px;
     border-radius: var(--radius-m);
     background: transparent;
@@ -5110,6 +5072,7 @@ body.is-dragging-rule * {
 
   .outline-backlinks li {
     display: block;
+    margin-inline: -12px;
   }
 
   .outline-backlinks button {
@@ -5885,11 +5848,13 @@ body.is-dragging-rule * {
     background: var(--paper);
   }
 
-  .activity-sidebar-header {
+  .activity-sidebar-header,
+  .activity-detail-nav {
     display: flex;
-    min-height: 0;
-    padding: 16px 52px 8px 14px;
-    border: 0;
+    align-items: center;
+    justify-content: space-between;
+    min-height: var(--workspace-header-height);
+    padding: 0 52px 0 14px;
   }
 
   .activity-sidebar-header h2 {
@@ -5900,8 +5865,7 @@ body.is-dragging-rule * {
     line-height: 1.2;
   }
 
-  .activity-sidebar-header p {
-    margin-top: 2px;
+  .activity-clear-row p {
     color: var(--moss);
     font-size: 12px;
   }
@@ -5910,7 +5874,8 @@ body.is-dragging-rule * {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin-left: -6px;
+    flex: none;
+    margin-right: -6px;
     padding: 4px 6px;
     border: 0;
     border-radius: var(--radius-m);
@@ -5938,8 +5903,12 @@ body.is-dragging-rule * {
   }
 
   .activity-clear-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     margin: 0 14px;
-    padding-bottom: 6px;
+    padding: 8px 0;
     border-bottom: 1px solid var(--rule-soft);
   }
 
@@ -6792,13 +6761,6 @@ body.is-dragging-rule * {
     flex-direction: column;
   }
 
-  .activity-detail-nav {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 52px 0 14px;
-  }
-
   .activity-back {
     display: inline-flex;
     align-items: center;
@@ -7381,8 +7343,7 @@ body.is-dragging-rule * {
    offscreen columns; automatic WebKit culling can blank visible source panes. */
 .workspace-outline-pane { content-visibility: visible; contain-intrinsic-size: 360px 800px; }
 .workspace-outline-pane[data-offscreen] { content-visibility: hidden; }
-.workspace-pane-scroll .outliner-editor { padding-left: 20px; padding-right: 20px; }
-.outline-toolbar-bar, .link-peek-toolbar { display: flex; align-items: center; height: 48px; min-height: 48px; flex: none; padding: 0 8px; gap: 2px; border-bottom: 1px solid var(--rule-soft); background: var(--paper-raised); }
+.outline-toolbar-bar, .link-peek-toolbar { display: flex; align-items: center; height: var(--workspace-header-height); min-height: var(--workspace-header-height); flex: none; padding: 0 8px; gap: 2px; border-bottom: 1px solid var(--rule-soft); background: var(--paper-raised); }
 .pane-history, .pane-actions { display: flex; flex: none; align-items: center; }
 .pane-actions { position: relative; }
 .outline-toolbar-bar .outline-breadcrumbs { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -7401,11 +7362,10 @@ body.is-dragging-rule * {
 .pane-separator { position: relative; width: 1px; flex: 0 0 1px; background: var(--rule-soft); z-index: 25; cursor: col-resize; touch-action: none; }
 .pane-separator::after { content: ''; position: absolute; left: -4px; width: 9px; height: 100%; }
 .pane-separator:focus-visible { outline: 2px solid var(--moss); outline-offset: -1px; }
-.sidebar-toggle { display: flex; align-items: center; justify-content: center; height: 30px; width: 30px; flex: none; border-radius: 6px; color: var(--moss); }
+.sidebar-toggle { display: flex; align-items: center; justify-content: center; height: var(--sidebar-toggle-size); width: var(--sidebar-toggle-size); flex: none; border-radius: 6px; color: var(--moss); }
 .activity-sidebar { position: relative; }
-.activity-sidebar > .sidebar-toggle { position: absolute; top: 24px; right: 14px; z-index: 1; }
-.activity-sidebar:has(> .activity-detail) > .sidebar-toggle { top: 7px; }
-.activity-sidebar.is-collapsed > .sidebar-toggle { position: static; margin: 14px auto 0; }
+.activity-sidebar > .sidebar-toggle { position: absolute; top: var(--sidebar-toggle-inset); right: 14px; z-index: 1; }
+.activity-sidebar.is-collapsed > .sidebar-toggle { position: static; margin: var(--sidebar-toggle-inset) auto 0; }
 .sidebar-toggle:hover { background: var(--paper-sunk); }
 .outliner-main:has(.outline-sidebar.is-collapsed) { grid-template-columns: 56px minmax(0, 1fr) 320px; }
 .outliner-main:has(.activity-sidebar.is-collapsed) { grid-template-columns: 220px minmax(0, 1fr) 56px; }

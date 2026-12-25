@@ -48,6 +48,7 @@ export function OutlinePane({ workspace, pane, active, globalTarget, onReady, mi
   const target = pane.current.location.kind === 'outline' ? pane.current.location.nodeId : null
   const missing = Boolean(target && editor && !findBullet(editor.state.doc, target))
   return <section className="workspace-outline-pane" data-pane-id={pane.id} data-onboarding-editor={minimal && globalTarget ? 'true' : undefined} style={{ flexBasis: pane.width }}
+    data-home={!minimal && !target ? 'true' : undefined}
     aria-label={target ? `Outline pane ${editor && findBullet(editor.state.doc, target)?.text || 'Unavailable'}` : 'Home outline pane'}
     onPointerDownCapture={event => { if (!(event.target as Element).closest('[data-preserve-pane-focus]')) workspace.activate(pane.id, false) }}
     onFocusCapture={event => { if (!(event.target as Element).closest('[data-preserve-pane-focus]')) workspace.activate(pane.id, false) }}>
@@ -59,7 +60,7 @@ export function OutlinePane({ workspace, pane, active, globalTarget, onReady, mi
         <button onClick={() => { workspace.navigate(pane.id, { kind: 'outline', nodeId: null }); workspace.activate(pane.id) }}>Home</button>
         <button data-preserve-pane-focus onMouseDown={event => event.preventDefault()} disabled={!canClosePane(workspace.getSnapshot(), pane.id)} onClick={() => workspace.close(pane.id)}>Close</button>
       </div>}
-      <div hidden={missing}>
+      <div className="outline-document" hidden={missing}>
         <OutlinerEditor coordinator={workspace.document} paneId={pane.id} onReady={ready} onUndo={chrome.onUndo} onRedo={chrome.onRedo} />
         {editor && !minimal && <BacklinksPanel editor={editor} />}
       </div>

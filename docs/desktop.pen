@@ -3732,13 +3732,13 @@
                               "width": "fill_container",
                               "reusable": true,
                               "layout": "vertical",
-                              "gap": 12,
                               "children": [
                                 {
                                   "type": "frame",
                                   "id": "CTkyT",
                                   "name": "Title row",
                                   "width": "fill_container",
+                                  "height": 48,
                                   "gap": 8,
                                   "justifyContent": "space_between",
                                   "alignItems": "center",
@@ -3759,16 +3759,6 @@
                                           "fontSize": 20,
                                           "fontWeight": "normal",
                                           "content": "Activity"
-                                        },
-                                        {
-                                          "type": "text",
-                                          "id": "D0Caq",
-                                          "name": "Subtitle",
-                                          "fill": "$moss",
-                                          "fontFamily": "$body",
-                                          "fontSize": 12,
-                                          "fontWeight": "normal",
-                                          "content": "3 calls"
                                         }
                                       ]
                                     },
@@ -3776,17 +3766,20 @@
                                       "type": "frame",
                                       "id": "EuWEP",
                                       "name": "Collapse activity — Command Slash",
+                                      "width": 30,
+                                      "height": 30,
                                       "cornerRadius": "$radius-m",
                                       "gap": 6,
                                       "padding": 6,
+                                      "justifyContent": "center",
                                       "alignItems": "center",
                                       "children": [
                                         {
                                           "type": "icon",
                                           "id": "s9jClD",
                                           "name": "Icon",
-                                          "width": 17,
-                                          "height": 17,
+                                          "width": 18,
+                                          "height": 18,
                                           "library": "lucide",
                                           "icon": "panel-right-close",
                                           "fill": "$moss"
@@ -3811,40 +3804,55 @@
                                 {
                                   "type": "frame",
                                   "id": "z2Yn2D",
-                                  "name": "Observable",
+                                  "name": "Activity summary and actions",
                                   "width": "fill_container",
+                                  "height": 42,
                                   "stroke": "$rule-soft",
                                   "strokeWidth": {
                                     "bottom": 1
                                   },
                                   "gap": 6,
-                                  "padding": [
-                                    0,
-                                    0,
-                                    10,
-                                    0
-                                  ],
+                                  "justifyContent": "space_between",
                                   "alignItems": "center",
                                   "children": [
                                     {
-                                      "type": "icon",
-                                      "id": "Y3yPlZ",
-                                      "name": "Icon",
-                                      "width": 12,
-                                      "height": 12,
-                                      "library": "lucide",
-                                      "icon": "eraser",
-                                      "fill": "$moss"
-                                    },
-                                    {
                                       "type": "text",
-                                      "id": "aD4xm",
-                                      "name": "Text",
+                                      "id": "D0Caq",
+                                      "name": "Call count",
                                       "fill": "$moss",
-                                      "fontFamily": "Inter",
+                                      "fontFamily": "$body",
                                       "fontSize": 12,
                                       "fontWeight": "normal",
-                                      "content": "Clear activity"
+                                      "content": "3 calls"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "fyLaw",
+                                      "name": "Clear activity",
+                                      "gap": 6,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "Y3yPlZ",
+                                          "name": "Icon",
+                                          "width": 12,
+                                          "height": 12,
+                                          "library": "lucide",
+                                          "icon": "eraser",
+                                          "fill": "$moss"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "aD4xm",
+                                          "name": "Text",
+                                          "fill": "$moss",
+                                          "fontFamily": "Inter",
+                                          "fontSize": 12,
+                                          "fontWeight": "normal",
+                                          "content": "Clear activity"
+                                        }
+                                      ]
                                     }
                                   ]
                                 }
@@ -5686,7 +5694,7 @@
                                   "gap": 2,
                                   "padding": [
                                     8,
-                                    12
+                                    0
                                   ],
                                   "children": [
                                     {
@@ -5756,7 +5764,7 @@
                                   "gap": 2,
                                   "padding": [
                                     8,
-                                    12
+                                    0
                                   ],
                                   "children": [
                                     {
@@ -9260,7 +9268,7 @@
                                   "layout": "vertical",
                                   "gap": 2,
                                   "padding": [
-                                    14,
+                                    0,
                                     10,
                                     12,
                                     10
@@ -9273,9 +9281,9 @@
                                       "width": "fill_container",
                                       "gap": 8,
                                       "padding": [
+                                        9,
                                         0,
-                                        0,
-                                        12,
+                                        9,
                                         8
                                       ],
                                       "justifyContent": "space_between",
@@ -9307,7 +9315,7 @@
                                       "width": "fill_container",
                                       "layout": "vertical",
                                       "padding": [
-                                        0,
+                                        8,
                                         0,
                                         6,
                                         0
@@ -9603,7 +9611,7 @@
                               "layout": "vertical",
                               "gap": 6,
                               "padding": [
-                                14,
+                                9,
                                 8,
                                 12,
                                 8
@@ -9615,8 +9623,8 @@
                                   "type": "ref",
                                   "ref": "my94X",
                                   "name": "Expand navigation — Command Backslash",
-                                  "width": 40,
-                                  "height": 36,
+                                  "width": 30,
+                                  "height": 30,
                                   "descendants": {
                                     "MZJ7T": {
                                       "icon": "panel-left-open"
@@ -9863,7 +9871,9 @@
                                   "layout": "vertical",
                                   "gap": 14,
                                   "padding": [
-                                    16,
+                                    0,
+                                    14,
+                                    14,
                                     14
                                   ],
                                   "children": [
@@ -9950,7 +9960,7 @@
                               "layout": "vertical",
                               "gap": 12,
                               "padding": [
-                                14,
+                                9,
                                 8,
                                 12,
                                 8
@@ -9962,8 +9972,8 @@
                                   "type": "ref",
                                   "ref": "my94X",
                                   "name": "Expand activity — Command Slash",
-                                  "width": 40,
-                                  "height": 36,
+                                  "width": 30,
+                                  "height": 30,
                                   "descendants": {
                                     "MZJ7T": {
                                       "icon": "panel-right-open"
@@ -10530,8 +10540,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -10762,7 +10774,7 @@
                               "id": "IvEyM",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "KTSWq",
@@ -10866,8 +10878,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -11099,7 +11113,7 @@
                               "id": "B37VP",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "qGx5S",
@@ -11227,8 +11241,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -11459,7 +11475,7 @@
                               "id": "c6S9zu",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "azTGT",
@@ -16323,8 +16339,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -16555,7 +16573,7 @@
                               "id": "dkzDn",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "gd0ct",
@@ -16582,9 +16600,9 @@
                   },
                   "fill": "$paper",
                   "layout": "vertical",
-                  "gap": 12,
+                  "gap": 8,
                   "padding": [
-                    16,
+                    0,
                     14,
                     14,
                     14
@@ -16609,7 +16627,7 @@
                       "width": "fill_container",
                       "height": "fill_container",
                       "layout": "vertical",
-                      "gap": 10,
+                      "gap": 8,
                       "clip": true,
                       "children": [
                         {
@@ -17303,8 +17321,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -17535,7 +17555,7 @@
                               "id": "ubLAi",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "zY8yf",
@@ -17564,7 +17584,7 @@
                   "layout": "vertical",
                   "gap": 12,
                   "padding": [
-                    16,
+                    0,
                     16,
                     14,
                     16
@@ -17575,6 +17595,7 @@
                       "id": "HbfAN",
                       "name": "Header",
                       "width": "fill_container",
+                      "height": 48,
                       "gap": 8,
                       "alignItems": "center",
                       "children": [
@@ -17595,35 +17616,6 @@
                               "fontSize": 20,
                               "fontWeight": "normal",
                               "content": "Activity"
-                            },
-                            {
-                              "type": "frame",
-                              "id": "EuQKy",
-                              "name": "Run switcher",
-                              "gap": 4,
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "xW84R",
-                                  "name": "Label",
-                                  "fill": "$moss",
-                                  "fontFamily": "$body",
-                                  "fontSize": 12,
-                                  "fontWeight": "normal",
-                                  "content": "/research spaced repetition"
-                                },
-                                {
-                                  "type": "icon",
-                                  "id": "B38yG",
-                                  "name": "Icon",
-                                  "width": 11,
-                                  "height": 11,
-                                  "library": "lucide",
-                                  "icon": "chevrons-up-down",
-                                  "fill": "$moss"
-                                }
-                              ]
                             }
                           ]
                         },
@@ -17637,6 +17629,35 @@
                               "icon": "history"
                             }
                           }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "EuQKy",
+                      "name": "Run switcher",
+                      "gap": 4,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "xW84R",
+                          "name": "Label",
+                          "fill": "$moss",
+                          "fontFamily": "$body",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "/research spaced repetition"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "B38yG",
+                          "name": "Icon",
+                          "width": 11,
+                          "height": 11,
+                          "library": "lucide",
+                          "icon": "chevrons-up-down",
+                          "fill": "$moss"
                         }
                       ]
                     },
@@ -18228,8 +18249,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -18460,7 +18483,7 @@
                               "id": "OPAMS",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "a17HG",
@@ -18489,7 +18512,7 @@
                   "layout": "vertical",
                   "gap": 14,
                   "padding": [
-                    16,
+                    0,
                     16,
                     14,
                     16
@@ -18500,6 +18523,7 @@
                       "id": "Ezjvw",
                       "name": "Header",
                       "width": "fill_container",
+                      "height": 48,
                       "alignItems": "center",
                       "children": [
                         {
@@ -19377,8 +19401,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -19609,7 +19635,7 @@
                               "id": "otTG2",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "XlMH2",
@@ -19638,10 +19664,10 @@
                   "layout": "vertical",
                   "gap": 12,
                   "padding": [
-                    16,
-                    16,
+                    0,
                     14,
-                    16
+                    14,
+                    14
                   ],
                   "children": [
                     {
@@ -19902,8 +19928,10 @@
                       "height": "fill_container",
                       "layout": "vertical",
                       "padding": [
-                        56,
-                        48
+                        32,
+                        32,
+                        24,
+                        52
                       ],
                       "alignItems": "center",
                       "children": [
@@ -20134,7 +20162,7 @@
                               "id": "v6LUJ",
                               "name": "Gap",
                               "width": "fill_container",
-                              "height": 24
+                              "height": 8
                             },
                             {
                               "id": "Fp9PY",
@@ -20163,10 +20191,10 @@
                   "layout": "vertical",
                   "gap": 12,
                   "padding": [
-                    16,
-                    16,
+                    0,
                     14,
-                    16
+                    14,
+                    14
                   ],
                   "children": [
                     {
@@ -20174,7 +20202,8 @@
                       "id": "zN0nw",
                       "name": "Back row",
                       "width": "fill_container",
-                      "gap": 6,
+                      "height": 48,
+                      "gap": 8,
                       "alignItems": "center",
                       "children": [
                         {
@@ -20214,6 +20243,43 @@
                           "fontWeight": "normal",
                           "letterSpacing": 0.4,
                           "content": "1 OF 4"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "yMOq1",
+                          "name": "Collapse activity — Command Slash",
+                          "width": 30,
+                          "height": 30,
+                          "cornerRadius": "$radius-m",
+                          "gap": 6,
+                          "padding": 6,
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "bnmkl",
+                              "name": "Icon",
+                              "width": 18,
+                              "height": 18,
+                              "library": "lucide",
+                              "icon": "panel-right-close",
+                              "fill": "$moss"
+                            },
+                            {
+                              "type": "text",
+                              "id": "LvvE9",
+                              "x": 28,
+                              "y": 4,
+                              "name": "Text",
+                              "enabled": false,
+                              "fill": "$ink-soft",
+                              "fontFamily": "$body",
+                              "fontSize": 12,
+                              "fontWeight": "normal",
+                              "content": "Clear"
+                            }
+                          ]
                         }
                       ]
                     },
@@ -39248,6 +39314,915 @@
               "lineHeight": 1.55,
               "content": "Implementation must validate OAuth metadata, PKCE, callback state and issuer; bound sign-in time; persist rotated refresh tokens safely across runs. No browser consent screen is recreated inside Forage.",
               "textGrowth": "fixed-width"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "h2DoX",
+          "x": 4680,
+          "y": 9976,
+          "name": "Screen 01A — Home / 1200 px",
+          "width": 1200,
+          "height": 800,
+          "effect": {
+            "type": "shadow",
+            "shadowType": "outer",
+            "color": "#203D3226",
+            "offset": {
+              "x": 0,
+              "y": 24
+            },
+            "blur": 60
+          },
+          "stroke": "$rule",
+          "strokeWidth": 1,
+          "fill": "$paper",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "clip": true,
+          "children": [
+            {
+              "id": "PYjqi",
+              "type": "ref",
+              "ref": "YrEo2",
+              "name": "Title bar",
+              "width": "fill_container"
+            },
+            {
+              "type": "frame",
+              "id": "B6eBql",
+              "name": "Main",
+              "width": "fill_container",
+              "height": "fill_container",
+              "children": [
+                {
+                  "id": "qyeoK",
+                  "type": "ref",
+                  "ref": "uxKGe",
+                  "name": "Sidebar",
+                  "height": "fill_container"
+                },
+                {
+                  "type": "frame",
+                  "id": "gfbhh",
+                  "name": "Workspace",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "fill": "$paper-raised",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "id": "CvQj5",
+                      "type": "ref",
+                      "ref": "ShHht",
+                      "name": "Toolbar",
+                      "width": "fill_container",
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "descendants": {
+                        "qcSWC/CE3VB": {
+                          "fill": "$ink"
+                        },
+                        "qcSWC/Y7NO8N": {
+                          "enabled": false
+                        },
+                        "qcSWC/jNPBH": {
+                          "content": "Notes",
+                          "enabled": false
+                        },
+                        "qcSWC/DLZ3a": {
+                          "enabled": false
+                        },
+                        "qcSWC/mrUOh": {
+                          "content": "A garden of ideas",
+                          "enabled": false
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "poEnL",
+                      "name": "Editor",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "padding": [
+                        28,
+                        32,
+                        24,
+                        33
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "mgFa6",
+                          "name": "Document",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 6,
+                          "children": [
+                            {
+                              "id": "MyZbA",
+                              "type": "ref",
+                              "ref": "G86zy",
+                              "name": "What makes a good thinking space?",
+                              "width": "fill_container",
+                              "gap": 3,
+                              "descendants": {
+                                "w3Qkcy": {
+                                  "content": "What makes a good thinking space?"
+                                }
+                              }
+                            },
+                            {
+                              "type": "frame",
+                              "id": "L0jor",
+                              "name": "Children",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "padding": [
+                                0,
+                                0,
+                                0,
+                                9
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "V9wKv",
+                                  "name": "Thread",
+                                  "width": "fill_container",
+                                  "stroke": "$rule",
+                                  "strokeWidth": {
+                                    "left": 1
+                                  },
+                                  "layout": "vertical",
+                                  "gap": 6,
+                                  "padding": [
+                                    0,
+                                    0,
+                                    0,
+                                    17
+                                  ],
+                                  "children": [
+                                    {
+                                      "id": "Ndmdv",
+                                      "type": "ref",
+                                      "ref": "G86zy",
+                                      "name": "Room to collect unfinished thoughts",
+                                      "width": "fill_container",
+                                      "descendants": {
+                                        "w3Qkcy": {
+                                          "content": "Room to collect unfinished thoughts"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "id": "RPdEO",
+                                      "type": "ref",
+                                      "ref": "dlVWK",
+                                      "name": "Connections",
+                                      "width": "fill_container"
+                                    },
+                                    {
+                                      "id": "u3c5DH",
+                                      "type": "ref",
+                                      "ref": "Bh0y0",
+                                      "name": "Tools",
+                                      "width": "fill_container"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "id": "k3GJl",
+                              "type": "ref",
+                              "ref": "RPn5S",
+                              "name": "Reading notes from last spring",
+                              "width": "fill_container",
+                              "gap": 3,
+                              "descendants": {
+                                "uYLk4": {
+                                  "content": "Reading notes from last spring"
+                                }
+                              }
+                            },
+                            {
+                              "id": "r8Irzh",
+                              "type": "ref",
+                              "ref": "G86zy",
+                              "name": "Next steps",
+                              "width": "fill_container",
+                              "gap": 3,
+                              "descendants": {
+                                "w3Qkcy": {
+                                  "content": "Next steps"
+                                }
+                              }
+                            },
+                            {
+                              "type": "frame",
+                              "id": "JwevD",
+                              "name": "Children",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "padding": [
+                                0,
+                                0,
+                                0,
+                                9
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "eT5Ch",
+                                  "name": "Thread",
+                                  "width": "fill_container",
+                                  "stroke": "$rule",
+                                  "strokeWidth": {
+                                    "left": 1
+                                  },
+                                  "layout": "vertical",
+                                  "gap": 6,
+                                  "padding": [
+                                    0,
+                                    0,
+                                    0,
+                                    17
+                                  ],
+                                  "children": [
+                                    {
+                                      "id": "P7i8WC",
+                                      "type": "ref",
+                                      "ref": "BfLG5",
+                                      "name": "Collect references for the brand",
+                                      "width": "fill_container",
+                                      "descendants": {
+                                        "pJSDb": {
+                                          "content": "Collect references for the brand"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "id": "ozUsc",
+                                      "type": "ref",
+                                      "ref": "b5GHX",
+                                      "name": "Draft the onboarding outline",
+                                      "width": "fill_container",
+                                      "descendants": {
+                                        "nKppN": {
+                                          "content": "Draft the onboarding outline"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "id": "tO3sl",
+                                      "type": "ref",
+                                      "ref": "b5GHX",
+                                      "name": "/research spaced repetition for a weekly review",
+                                      "width": "fill_container",
+                                      "descendants": {
+                                        "nKppN": {
+                                          "content": "/research spaced repetition for a weekly review"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "id": "el5bS",
+                                      "type": "ref",
+                                      "ref": "ZzLYZ",
+                                      "name": "Agent result",
+                                      "width": "fill_container"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "VdQzZ",
+                  "name": "Activity",
+                  "width": 320,
+                  "height": "fill_container",
+                  "stroke": "$rule-soft",
+                  "strokeWidth": {
+                    "left": 1
+                  },
+                  "fill": "$paper",
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": [
+                    0,
+                    14,
+                    14,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "id": "Pg4Pl",
+                      "type": "ref",
+                      "ref": "pM7Nh",
+                      "name": "Header",
+                      "width": "fill_container",
+                      "descendants": {
+                        "D0Caq": {
+                          "content": "4 skill calls  ·  1 running"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "clfWj",
+                      "name": "Calls",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "clip": true,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "f3Wqua",
+                          "name": "Today",
+                          "fill": "$moss",
+                          "fontFamily": "$mono",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "letterSpacing": 0.4,
+                          "content": "TODAY"
+                        },
+                        {
+                          "id": "iOl9i",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Research",
+                          "width": "fill_container",
+                          "stroke": "$violet"
+                        },
+                        {
+                          "id": "Xf3XM",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Brainstorm",
+                          "width": "fill_container",
+                          "descendants": {
+                            "mdIS1": {
+                              "content": "/brainstorm onboarding"
+                            },
+                            "gUJYe": {
+                              "content": "ON “DRAFT THE ONBOAR…”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  13:48"
+                            },
+                            "B8u7Ts": {
+                              "id": "kJKIJ",
+                              "type": "ref",
+                              "ref": "u3bIZ0",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "V2  ·  2 ITERATIONS"
+                            }
+                          }
+                        },
+                        {
+                          "id": "XAxrb",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Image",
+                          "width": "fill_container",
+                          "descendants": {
+                            "bb3t5": {
+                              "icon": "image"
+                            },
+                            "mdIS1": {
+                              "content": "/image lavender sprig"
+                            },
+                            "gUJYe": {
+                              "content": "ON “A GARDEN OF IDEAS”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  13:30"
+                            },
+                            "B8u7Ts": {
+                              "id": "OkNfr",
+                              "type": "ref",
+                              "ref": "x6ivw",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "NO OUTPUT"
+                            }
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "id": "UCtv3",
+                          "name": "Yesterday",
+                          "fill": "$moss",
+                          "fontFamily": "$mono",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "letterSpacing": 0.4,
+                          "content": "YESTERDAY"
+                        },
+                        {
+                          "id": "P2ssJ3",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Label notes",
+                          "width": "fill_container",
+                          "descendants": {
+                            "bb3t5": {
+                              "icon": "tags"
+                            },
+                            "mdIS1": {
+                              "content": "/label-notes reading list"
+                            },
+                            "gUJYe": {
+                              "content": "ON “READING NOTES”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  17:12"
+                            },
+                            "B8u7Ts": {
+                              "id": "NkIdA",
+                              "type": "ref",
+                              "ref": "u3bIZ0",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "V1  ·  1 ITERATION"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "X3VcHq",
+                      "name": "Hint",
+                      "width": "fill_container",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "oBL7E",
+                          "name": "Icon",
+                          "width": 11,
+                          "height": 11,
+                          "library": "lucide",
+                          "icon": "info",
+                          "fill": "$moss"
+                        },
+                        {
+                          "type": "text",
+                          "id": "HcRt6",
+                          "name": "Text",
+                          "fill": "$moss",
+                          "fontFamily": "$body",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Open a call to see its steps and reply to it."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "tk60n",
+          "x": 4680,
+          "y": 10896,
+          "name": "Screen 01B — Single note / Linked reference",
+          "width": 1200,
+          "height": 800,
+          "effect": {
+            "type": "shadow",
+            "shadowType": "outer",
+            "color": "#203D3226",
+            "offset": {
+              "x": 0,
+              "y": 24
+            },
+            "blur": 60
+          },
+          "stroke": "$rule",
+          "strokeWidth": 1,
+          "fill": "$paper",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "clip": true,
+          "children": [
+            {
+              "id": "ZdYUb",
+              "type": "ref",
+              "ref": "YrEo2",
+              "name": "Title bar",
+              "width": "fill_container"
+            },
+            {
+              "type": "frame",
+              "id": "a2iPG",
+              "name": "Main",
+              "width": "fill_container",
+              "height": "fill_container",
+              "children": [
+                {
+                  "id": "z3yTgl",
+                  "type": "ref",
+                  "ref": "uxKGe",
+                  "name": "Sidebar",
+                  "height": "fill_container"
+                },
+                {
+                  "type": "frame",
+                  "id": "B83IA",
+                  "name": "Workspace",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "fill": "$paper-raised",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "id": "GNkKL",
+                      "type": "ref",
+                      "ref": "ShHht",
+                      "name": "Toolbar",
+                      "width": 660,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "descendants": {
+                        "qcSWC/jNPBH": {
+                          "content": "People"
+                        },
+                        "qcSWC/mrUOh": {
+                          "content": "Mira Chen #person"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "d1bvm",
+                      "name": "Editor",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "padding": [
+                        32,
+                        32,
+                        24,
+                        52
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "qKGIY",
+                          "name": "Document",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "A5mrQ",
+                              "name": "Note title",
+                              "height": 50,
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "UU2vW",
+                                  "name": "Person",
+                                  "fill": "$ink",
+                                  "fontFamily": "$display",
+                                  "fontSize": 36,
+                                  "fontWeight": "normal",
+                                  "letterSpacing": -0.5,
+                                  "content": "Mira Chen"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "tXsaF",
+                                  "name": "Person tag",
+                                  "fill": "$sage",
+                                  "cornerRadius": 4,
+                                  "padding": [
+                                    3,
+                                    10
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "GCcBm",
+                                      "name": "Tag",
+                                      "fill": "$ink",
+                                      "fontFamily": "$body",
+                                      "fontSize": 20,
+                                      "fontWeight": "normal",
+                                      "content": "#person"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "hdso8",
+                              "name": "Note content",
+                              "width": "fill_container",
+                              "height": 34,
+                              "gap": 10,
+                              "padding": [
+                                0,
+                                6
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "ellipse",
+                                  "id": "IKLnP",
+                                  "name": "Bullet",
+                                  "width": 6,
+                                  "height": 6,
+                                  "fill": "$ink"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "tssyJ",
+                                  "name": "Note text",
+                                  "width": "fill_container",
+                                  "fill": "$ink",
+                                  "fontFamily": "$body",
+                                  "fontSize": 15,
+                                  "fontWeight": "normal",
+                                  "lineHeight": 1.45,
+                                  "content": "Met at the community seed exchange.",
+                                  "textGrowth": "fixed-width"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Q32vP",
+                              "name": "Reference spacing",
+                              "width": "fill_container",
+                              "height": 28
+                            },
+                            {
+                              "id": "MHbK7",
+                              "type": "ref",
+                              "ref": "Y7LcnO",
+                              "name": "Backlinks",
+                              "width": "fill_container",
+                              "descendants": {
+                                "W97Dg": {
+                                  "content": "1 LINKED REFERENCE"
+                                },
+                                "eBSmT": {
+                                  "content": "Projects › Community garden"
+                                },
+                                "h9Azd": {
+                                  "content": "Ask "
+                                },
+                                "UdYGg/yjWbo": {
+                                  "content": "Mira Chen #person"
+                                },
+                                "umirH": {
+                                  "content": " about the next exchange."
+                                },
+                                "R0JzT": {
+                                  "enabled": false,
+                                  "width": 576
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "RZCWf",
+                  "name": "Activity",
+                  "width": 320,
+                  "height": "fill_container",
+                  "stroke": "$rule-soft",
+                  "strokeWidth": {
+                    "left": 1
+                  },
+                  "fill": "$paper",
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": [
+                    0,
+                    14,
+                    14,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "id": "U9BVaC",
+                      "type": "ref",
+                      "ref": "pM7Nh",
+                      "name": "Header",
+                      "width": "fill_container",
+                      "descendants": {
+                        "D0Caq": {
+                          "content": "4 skill calls  ·  1 running"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "tbXGu",
+                      "name": "Calls",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "clip": true,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "S8hYZq",
+                          "name": "Today",
+                          "fill": "$moss",
+                          "fontFamily": "$mono",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "letterSpacing": 0.4,
+                          "content": "TODAY"
+                        },
+                        {
+                          "id": "g8ulUv",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Research",
+                          "width": "fill_container",
+                          "stroke": "$violet"
+                        },
+                        {
+                          "id": "Rs7Il",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Brainstorm",
+                          "width": "fill_container",
+                          "descendants": {
+                            "mdIS1": {
+                              "content": "/brainstorm onboarding"
+                            },
+                            "gUJYe": {
+                              "content": "ON “DRAFT THE ONBOAR…”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  13:48"
+                            },
+                            "B8u7Ts": {
+                              "id": "qAMOp",
+                              "type": "ref",
+                              "ref": "u3bIZ0",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "V2  ·  2 ITERATIONS"
+                            }
+                          }
+                        },
+                        {
+                          "id": "jOPt6",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Image",
+                          "width": "fill_container",
+                          "descendants": {
+                            "bb3t5": {
+                              "icon": "image"
+                            },
+                            "mdIS1": {
+                              "content": "/image lavender sprig"
+                            },
+                            "gUJYe": {
+                              "content": "ON “A GARDEN OF IDEAS”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  13:30"
+                            },
+                            "B8u7Ts": {
+                              "id": "h76MF",
+                              "type": "ref",
+                              "ref": "x6ivw",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "NO OUTPUT"
+                            }
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "id": "XsG1v",
+                          "name": "Yesterday",
+                          "fill": "$moss",
+                          "fontFamily": "$mono",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "letterSpacing": 0.4,
+                          "content": "YESTERDAY"
+                        },
+                        {
+                          "id": "Afu09",
+                          "type": "ref",
+                          "ref": "Bmf16",
+                          "name": "Label notes",
+                          "width": "fill_container",
+                          "descendants": {
+                            "bb3t5": {
+                              "icon": "tags"
+                            },
+                            "mdIS1": {
+                              "content": "/label-notes reading list"
+                            },
+                            "gUJYe": {
+                              "content": "ON “READING NOTES”"
+                            },
+                            "jBQtO": {
+                              "content": "  ·  17:12"
+                            },
+                            "B8u7Ts": {
+                              "id": "OD5mK",
+                              "type": "ref",
+                              "ref": "u3bIZ0",
+                              "name": "Status"
+                            },
+                            "w8tg2": {
+                              "fill": "$moss",
+                              "content": "V1  ·  1 ITERATION"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ilx2E",
+                      "name": "Hint",
+                      "width": "fill_container",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "y58AH",
+                          "name": "Icon",
+                          "width": 11,
+                          "height": 11,
+                          "library": "lucide",
+                          "icon": "info",
+                          "fill": "$moss"
+                        },
+                        {
+                          "type": "text",
+                          "id": "r3a25W",
+                          "name": "Text",
+                          "fill": "$moss",
+                          "fontFamily": "$body",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Open a call to see its steps and reply to it."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
             }
           ]
         }

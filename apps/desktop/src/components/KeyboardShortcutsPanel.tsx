@@ -164,7 +164,7 @@ export function KeyboardShortcutsPanel({
             {SHORTCUT_GROUPS.map(({ title, description, icon: Icon, shortcuts }) => {
               const headingId = `shortcut-group-${title.replace(/\s+/g, '-').toLowerCase()}`
               return (
-                <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xs md:last:col-span-2" key={title} aria-labelledby={headingId}>
+                <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xs" key={title} aria-labelledby={headingId}>
                   <div className="flex gap-3 border-b border-neutral-100 bg-neutral-50/70 px-4 py-3.5">
                     <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-neutral-200 bg-white text-neutral-600 shadow-xs">
                       <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
