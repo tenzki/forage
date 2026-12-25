@@ -4496,24 +4496,23 @@ body.is-dragging-rule * {
     color: var(--ink);
   }
 
+  .forage-mark,
   .forage-lockup {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink);
+    display: inline-block;
+    flex: none;
+    background-color: var(--ink);
   }
 
-  .forage-lockup-mark,
-  .sidebar-brand-mark {
-    flex: 0 0 auto;
-    color: var(--ink);
+  .forage-mark {
+    width: 24px;
+    height: 24px;
+    mask: url("../../../docs/branding-assets/offset-19b/symbol-forest.svg?no-inline") center / contain no-repeat;
   }
 
-  .forage-lockup-wordmark {
-    font-family: var(--font-display);
-    font-size: 20px;
-    letter-spacing: -0.3px;
-    line-height: 1;
+  .forage-lockup {
+    width: 72px;
+    height: 30px;
+    mask: url("../../../docs/branding-assets/offset-19b/wordmark-compact.svg?no-inline") center top / contain no-repeat;
   }
 
   .sidebar-search,

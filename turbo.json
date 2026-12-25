@@ -33,7 +33,7 @@
     "@forage/desktop#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/extensions/**"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/extensions/**", "$TURBO_ROOT$/docs/branding-assets/offset-19b/**"]
     },
     "forage-sidecar#build": {
       "dependsOn": ["^build"],

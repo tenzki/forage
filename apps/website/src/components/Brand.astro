@@ -1,7 +1,13 @@
 ---
-interface Props { compact?: boolean }
-const { compact = false } = Astro.props
+import wordmark from '../../../../docs/branding-assets/offset-19b/wordmark-forest.svg?url&no-inline'
+import compactWordmark from '../../../../docs/branding-assets/offset-19b/wordmark-compact.svg?url&no-inline'
+
+interface Props { size?: 'compact' | 'header' | 'footer' }
+const { size = 'header' } = Astro.props
+const widths = {
+  compact: 'w-[68px]',
+  header: 'w-[112px]',
+  footer: 'w-[196px] md:w-[260px]',
+}
 ---
-<span class:list={['inline-flex items-center gap-2 tracking-[-0.025em]', compact ? 'text-[17px]' : 'text-[26px]']}>
-  <img src="/mark.svg" width={compact ? 18 : 24} height={compact ? 18 : 24} alt="" />forage
-</span>
+<img src={size === 'compact' ? compactWordmark : wordmark} alt="Forage" width={size === 'compact' ? 420 : 404} height="165" class:list={['block h-auto', widths[size]]} />

@@ -12,7 +12,7 @@ import AgentResult from './AgentResult.astro'
       </div>
       <div class="product-window grid min-h-[590px] grid-cols-[160px_minmax(0,1fr)] xl:min-h-[650px] xl:grid-cols-[180px_minmax(0,1fr)_220px]">
         <aside class="flex flex-col border-r border-rule-soft bg-[#f0efe4] p-3 text-[13px] text-ink-soft" aria-label="Example outline sidebar">
-          <div class="mb-5 px-1 text-ink"><Brand compact /></div>
+          <div class="mb-5 px-1 text-ink"><Brand size="compact" /></div>
           <div class="mb-2 flex items-center gap-2 rounded border border-rule bg-raised p-2"><Icon name="search" size={12} /><span>Search</span><span class="ml-auto text-[10px] text-moss">⌘K</span></div>
           <div class="flex items-center gap-2 rounded bg-sage px-2 py-2 text-ink"><Icon name="home" size={13} /> Home</div>
           {['Inbox', 'Daily Notes', 'Tasks'].map(label => <div class="flex items-center gap-2 px-2 py-2"><span class="text-moss" aria-hidden="true">▤</span>{label}</div>)}

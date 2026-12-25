@@ -302,7 +302,7 @@ export function OutlinerSidebar({
     <aside ref={sidebarRef} className={`outline-sidebar${collapsed ? ' is-collapsed' : ''}${dragOver ? ' is-drop-target' : ''}`} aria-label="Outline sidebar">
       <div className="sidebar-header">
         <div className="sidebar-brand">
-          {collapsed ? <ForageMark className="sidebar-brand-mark" /> : <ForageLockup />}
+          {collapsed ? <ForageMark /> : <ForageLockup />}
         </div>
         <button aria-keyshortcuts="Meta+\ Control+\" className="sidebar-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title="Toggle navigation (⌘\ / Ctrl+\)" onClick={onToggle}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
       </div>

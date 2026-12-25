@@ -1,4 +1,5 @@
-# Forage
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/branding-assets/offset-19b/wordmark-paper.svg"><img alt="Forage" width="192" src="docs/branding-assets/offset-19b/wordmark-forest.svg"></picture>
+
 Forage is a second brain note taker with customizable agents. Powered by [Pi](https://pi.dev).
 ![Forage overview](docs/images/forage-overview.png)
 
